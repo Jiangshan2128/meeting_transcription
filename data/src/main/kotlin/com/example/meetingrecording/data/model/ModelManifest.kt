@@ -22,9 +22,7 @@ object ModelManifest {
 
   /** GitHub → 国内常用代理（按序尝试）。 */
   private fun githubMirrors(originUrl: String): List<String> = listOf(
-    "https://ghfast.top/$originUrl",
-    "https://ghproxy.net/$originUrl",
-    "https://mirror.ghproxy.com/$originUrl",
+    "https://gh-proxy.com/$originUrl",
     originUrl,
   )
 
