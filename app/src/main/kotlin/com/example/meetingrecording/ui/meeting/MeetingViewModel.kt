@@ -210,14 +210,14 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
     }
   }
 
-  fun recordVoiceprint() {
+  fun recordVoiceprint(name: String) {
     if (_voiceprintRecording.value) return
     viewModelScope.launch {
       _voiceprintRecording.value = true
-      _voiceprintStatus.value = "正在录制声纹（3 秒）…"
+      _voiceprintStatus.value = "正在录制声纹（4 秒），请朗读屏幕上的文本…"
       try {
         val b = bundle ?: error("模型尚未就绪")
-        val pcm = VoiceprintRecorder().record(3f)
+        val pcm = VoiceprintRecorder().record(4f)
         _voiceprintStatus.value = "正在提取声纹…"
         val engine = VoiceprintEngineFactory.create(b)
         val embedding = try {
@@ -225,7 +225,6 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
         } finally {
           runCatching { engine.close() }
         }
-        val name = "声纹${voiceprintStore.listNames().size + 1}"
         voiceprintStore.save(name, embedding)
         _voiceprintNames.value = voiceprintStore.listNames()
         _voiceprintStatus.value = "已保存「$name」（${embedding.size} 维）"

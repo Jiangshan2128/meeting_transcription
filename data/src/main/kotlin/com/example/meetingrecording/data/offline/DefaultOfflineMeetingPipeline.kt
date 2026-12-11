@@ -6,6 +6,7 @@ import com.example.meetingrecording.domain.fusion.SpeakerRoster
 import com.example.meetingrecording.domain.offline.OfflineMeetingPipeline
 import com.example.meetingrecording.domain.offline.OfflineMeetingResult
 import com.example.meetingrecording.domain.port.TranscriptStore
+import com.example.meetingrecording.domain.voiceprint.VoiceprintAttribution
 import java.io.File
 
 /**
@@ -19,6 +20,8 @@ class DefaultOfflineMeetingPipeline(
   private val nemoDir: File,
   private val store: TranscriptStore,
   private val sampleRate: Int = 16_000,
+  /** 可选：有已登记声纹时，用声纹识别给说话人贴真实名字；null 则保持匿名。 */
+  private val voiceprintAttribution: VoiceprintAttribution? = null,
 ) : OfflineMeetingPipeline {
 
   override suspend fun transcribe(
@@ -42,6 +45,12 @@ class DefaultOfflineMeetingPipeline(
 
     onProgress?.invoke(0.92f, "融合说话人…")
     val roster = SpeakerRoster()
+    voiceprintAttribution?.let { vp ->
+      onProgress?.invoke(0.915f, "识别说话人声纹…")
+      runCatching { vp.labelTurns(pcm16kMono, sampleRate, turns) }
+        .onSuccess { labels -> for ((id, name) in labels) roster.rename(id, name) }
+        .onFailure { Log.w(TAG, "声纹标注失败，保持匿名: ${it.message}") }
+    }
     val fusion = SpeakerAttribution(roster, speakerDelaySec = 0.0)
     fusion.onAudioSec(durationSec)
     fusion.onTurns(turns)

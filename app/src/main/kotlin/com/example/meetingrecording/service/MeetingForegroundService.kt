@@ -22,7 +22,11 @@ import com.example.meetingrecording.data.offline.DefaultOfflineMeetingPipeline
 import com.example.meetingrecording.data.offline.OfflineDiarBatch
 import com.example.meetingrecording.data.offline.WavPcmRecorder
 import com.example.meetingrecording.data.store.LocalTranscriptStore
+import com.example.meetingrecording.data.voiceprint.LocalVoiceprintStore
+import com.example.meetingrecording.data.voiceprint.VoiceprintEngineFactory
 import com.example.meetingrecording.domain.event.TranscriptEvent
+import com.example.meetingrecording.domain.port.ModelBundlePaths
+import com.example.meetingrecording.domain.voiceprint.VoiceprintAttribution
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -202,11 +206,13 @@ class MeetingForegroundService : Service() {
 
         val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
           .ensureReady()
+        val voiceprintAttribution = buildVoiceprintAttribution(bundle)
         val pipeline = DefaultOfflineMeetingPipeline(
           xasrOfflineDir = AsrEngineFactory.resolveXasrOfflineDir(bundle),
           vadModelFile = AsrEngineFactory.resolveVadModelFile(bundle),
           nemoDir = DiarEngineFactory.resolveNemoDir(bundle),
           store = LocalTranscriptStore(this@MeetingForegroundService),
+          voiceprintAttribution = voiceprintAttribution,
         )
         val result = pipeline.transcribe(UUID.randomUUID().toString(), pcm) { fraction, label ->
           _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
@@ -225,6 +231,16 @@ class MeetingForegroundService : Service() {
       setPhase(MeetingPhase.Idle)
       stopSelfSafely()
     }
+  }
+
+  /** 有已登记声纹时才构建标注器，否则返回 null（保持匿名说话人）。 */
+  private suspend fun buildVoiceprintAttribution(bundle: ModelBundlePaths): VoiceprintAttribution? {
+    val store = LocalVoiceprintStore(this)
+    if (store.listNames().isEmpty()) return null
+    return VoiceprintAttribution(
+      engine = VoiceprintEngineFactory.create(bundle),
+      store = store,
+    )
   }
 
   private fun stopSelfSafely() {

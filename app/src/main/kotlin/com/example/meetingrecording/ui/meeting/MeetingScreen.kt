@@ -45,6 +45,9 @@ import com.example.meetingrecording.domain.event.Utterance
 import com.example.meetingrecording.domain.port.ModelReadyState
 import com.example.meetingrecording.service.MeetingPhase
 
+/** 录制声纹时让用户照着读的固定文本（文本相关登记）。 */
+private const val VOICEPRINT_TEXT = "大家好，今天我们来讨论一下项目进展。"
+
 @Composable
 fun MeetingRoute(
   modifier: Modifier = Modifier,
@@ -64,15 +67,14 @@ fun MeetingRoute(
       pendingStart = false
     }
   }
-  var pendingVoiceprint by remember { mutableStateOf(false) }
+  var pendingVoiceprintName by remember { mutableStateOf<String?>(null) }
   val voiceprintPermissionLauncher = rememberLauncherForActivityResult(
     ActivityResultContracts.RequestPermission(),
   ) { granted ->
-    if (granted && pendingVoiceprint) {
-      pendingVoiceprint = false
-      viewModel.recordVoiceprint()
-    } else {
-      pendingVoiceprint = false
+    val name = pendingVoiceprintName
+    pendingVoiceprintName = null
+    if (granted && name != null) {
+      viewModel.recordVoiceprint(name)
     }
   }
 
@@ -93,15 +95,15 @@ fun MeetingRoute(
     onStop = viewModel::stopMeeting,
     onRename = viewModel::renameSpeaker,
     onRetryModels = viewModel::retryPrepareModels,
-    onRecordVoiceprint = {
+    onRecordVoiceprint = { name ->
       val granted = ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.RECORD_AUDIO,
       ) == PackageManager.PERMISSION_GRANTED
       if (granted) {
-        viewModel.recordVoiceprint()
+        viewModel.recordVoiceprint(name)
       } else {
-        pendingVoiceprint = true
+        pendingVoiceprintName = name
         voiceprintPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
       }
     },
@@ -118,12 +120,14 @@ fun MeetingScreen(
   onStop: () -> Unit,
   onRename: (Int, String) -> Unit,
   onRetryModels: () -> Unit = {},
-  onRecordVoiceprint: () -> Unit = {},
+  onRecordVoiceprint: (String) -> Unit = {},
   voiceprint: VoiceprintUiState = VoiceprintUiState(),
   modifier: Modifier = Modifier,
 ) {
   var renameTarget by remember { mutableStateOf<Utterance?>(null) }
   var renameText by remember { mutableStateOf("") }
+  var voiceprintDialog by remember { mutableStateOf(false) }
+  var voiceprintName by remember { mutableStateOf("") }
 
   Scaffold(
     modifier = modifier,
@@ -210,13 +214,23 @@ fun MeetingScreen(
 
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Button(
-          onClick = onRecordVoiceprint,
+          onClick = {
+            voiceprintName = "声纹${voiceprint.names.size + 1}"
+            voiceprintDialog = true
+          },
           enabled = state.modelState == ModelReadyState.Ready &&
             state.phase == MeetingPhase.Idle &&
             !voiceprint.recording,
         ) {
           Text(if (voiceprint.recording) "录制中…" else "录制声纹")
         }
+      }
+      if (voiceprint.recording) {
+        Text(
+          text = "请朗读：$VOICEPRINT_TEXT",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.primary,
+        )
       }
       if (voiceprint.status.isNotBlank()) {
         Text(text = voiceprint.status, style = MaterialTheme.typography.bodyMedium)
@@ -286,6 +300,41 @@ fun MeetingScreen(
       },
       dismissButton = {
         TextButton(onClick = { renameTarget = null }) { Text("取消") }
+      },
+    )
+  }
+
+  if (voiceprintDialog) {
+    AlertDialog(
+      onDismissRequest = { voiceprintDialog = false },
+      title = { Text("录制声纹") },
+      text = {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+          Text("请朗读下面这段文本：", style = MaterialTheme.typography.bodyMedium)
+          Text(
+            text = VOICEPRINT_TEXT,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+          )
+          OutlinedTextField(
+            value = voiceprintName,
+            onValueChange = { voiceprintName = it },
+            singleLine = true,
+            label = { Text("说话人姓名") },
+          )
+        }
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            val name = voiceprintName.trim().ifEmpty { "声纹${voiceprint.names.size + 1}" }
+            voiceprintDialog = false
+            onRecordVoiceprint(name)
+          },
+        ) { Text("开始录制") }
+      },
+      dismissButton = {
+        TextButton(onClick = { voiceprintDialog = false }) { Text("取消") }
       },
     )
   }
