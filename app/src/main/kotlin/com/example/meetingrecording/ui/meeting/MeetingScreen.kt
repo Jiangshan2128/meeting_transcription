@@ -1,0 +1,245 @@
+package com.example.meetingrecording.ui.meeting
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.meetingrecording.R
+import com.example.meetingrecording.domain.event.Utterance
+import com.example.meetingrecording.domain.port.ModelReadyState
+import com.example.meetingrecording.service.MeetingPhase
+
+@Composable
+fun MeetingRoute(
+  modifier: Modifier = Modifier,
+  viewModel: MeetingViewModel = viewModel(),
+) {
+  val state by viewModel.uiState.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  var pendingStart by remember { mutableStateOf(false) }
+  val permissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted && pendingStart) {
+      pendingStart = false
+      viewModel.startMeeting()
+    } else {
+      pendingStart = false
+    }
+  }
+
+  MeetingScreen(
+    state = state,
+    onStart = {
+      val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (granted) {
+        viewModel.startMeeting()
+      } else {
+        pendingStart = true
+        permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    },
+    onStop = viewModel::stopMeeting,
+    onRename = viewModel::renameSpeaker,
+    onRetryModels = viewModel::retryPrepareModels,
+    modifier = modifier,
+  )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MeetingScreen(
+  state: MeetingUiState,
+  onStart: () -> Unit,
+  onStop: () -> Unit,
+  onRename: (Int, String) -> Unit,
+  onRetryModels: () -> Unit = {},
+  modifier: Modifier = Modifier,
+) {
+  var renameTarget by remember { mutableStateOf<Utterance?>(null) }
+  var renameText by remember { mutableStateOf("") }
+
+  Scaffold(
+    modifier = modifier,
+    topBar = {
+      CenterAlignedTopAppBar(
+        title = { Text(stringResource(R.string.app_name)) },
+        colors = TopAppBarDefaults.topAppBarColors(
+          containerColor = MaterialTheme.colorScheme.primaryContainer,
+          titleContentColor = MaterialTheme.colorScheme.primary,
+        ),
+      )
+    },
+  ) { padding ->
+    Column(
+      modifier = Modifier
+        .padding(padding)
+        .padding(16.dp)
+        .fillMaxSize(),
+      verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      Text(
+        text = when (state.modelState) {
+          ModelReadyState.Checking, ModelReadyState.Preparing ->
+            "模型准备中（网络下载到本机 filesDir）…"
+          ModelReadyState.Ready -> "模式：离线（开始=录音，结束=转写）"
+          ModelReadyState.Failed -> "模型：失败 ${state.modelError.orEmpty()}"
+        },
+        style = MaterialTheme.typography.bodyMedium,
+      )
+      if (state.modelState == ModelReadyState.Checking ||
+        state.modelState == ModelReadyState.Preparing
+      ) {
+        Text(text = state.modelProgressLabel, style = MaterialTheme.typography.bodySmall)
+        LinearProgressIndicator(
+          progress = { state.modelProgress.coerceIn(0f, 1f) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+      if (state.modelState == ModelReadyState.Failed) {
+        Button(onClick = onRetryModels) { Text("重试下载模型") }
+      }
+      if (state.engineHint.isNotBlank()) {
+        Text(text = "引擎：${state.engineHint}", style = MaterialTheme.typography.bodyMedium)
+      }
+      if (state.usingFake && state.modelState == ModelReadyState.Ready) {
+        Text(
+          text = "模型文件不完整，转写可能走假引擎。请点重试或检查网络。",
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(Color(0xFFFFF3CD))
+            .padding(12.dp),
+          style = MaterialTheme.typography.bodyMedium,
+          color = Color(0xFF664D03),
+        )
+      }
+      Text(text = state.status, style = MaterialTheme.typography.bodyLarge)
+      if (state.phase == MeetingPhase.Processing) {
+        LinearProgressIndicator(
+          progress = { state.progress.coerceIn(0f, 1f) },
+          modifier = Modifier.fillMaxWidth(),
+        )
+      }
+      state.transcriptPath?.let {
+        Text(text = "已保存：$it", style = MaterialTheme.typography.bodySmall)
+      }
+
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        when (state.phase) {
+          MeetingPhase.Recording -> {
+            Button(onClick = onStop) { Text("结束会议") }
+          }
+          MeetingPhase.Processing -> {
+            Button(onClick = {}, enabled = false) { Text("转写中…") }
+          }
+          MeetingPhase.Idle -> {
+            Button(
+              onClick = onStart,
+              enabled = state.modelState == ModelReadyState.Ready,
+            ) { Text("开始会议") }
+          }
+        }
+      }
+
+      Text(
+        text = when (state.phase) {
+          MeetingPhase.Recording -> "录音中…"
+          MeetingPhase.Processing -> "正在 ASR + 说话人分离…"
+          MeetingPhase.Idle -> if (state.utterances.isEmpty()) "转写结果" else "转写结果（点说话人可改名）"
+        },
+        style = MaterialTheme.typography.titleMedium,
+      )
+
+      LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        itemsIndexed(state.utterances, key = { _, u -> "${u.index}-${u.startSec}" }) { _, u ->
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clickable(enabled = u.speakerId != null) {
+                renameTarget = u
+                renameText = u.displayName.orEmpty()
+              },
+          ) {
+            val speakerId = u.speakerId
+            Text(
+              text = u.displayName ?: if (speakerId == null) "未知" else "说话人${speakerId + 1}",
+              style = MaterialTheme.typography.labelLarge,
+              color = MaterialTheme.colorScheme.primary,
+            )
+            Text(text = u.text, style = MaterialTheme.typography.bodyLarge)
+          }
+        }
+      }
+    }
+  }
+
+  renameTarget?.let { target ->
+    AlertDialog(
+      onDismissRequest = { renameTarget = null },
+      title = { Text("重命名说话人") },
+      text = {
+        OutlinedTextField(
+          value = renameText,
+          onValueChange = { renameText = it },
+          singleLine = true,
+          label = { Text("显示名") },
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            val id = target.speakerId
+            if (id != null) onRename(id, renameText)
+            renameTarget = null
+          },
+        ) { Text("确定") }
+      },
+      dismissButton = {
+        TextButton(onClick = { renameTarget = null }) { Text("取消") }
+      },
+    )
+  }
+}

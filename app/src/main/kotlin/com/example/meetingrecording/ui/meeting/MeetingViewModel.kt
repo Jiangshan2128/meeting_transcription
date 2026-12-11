@@ -1,0 +1,186 @@
+package com.example.meetingrecording.ui.meeting
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.meetingrecording.data.model.LocalModelProvider
+import com.example.meetingrecording.data.model.ModelManifest
+import com.example.meetingrecording.data.model.HttpModelDownloader
+import com.example.meetingrecording.domain.event.TranscriptEvent
+import com.example.meetingrecording.domain.event.Utterance
+import com.example.meetingrecording.domain.port.ModelReadyState
+import com.example.meetingrecording.service.MeetingForegroundService
+import com.example.meetingrecording.service.MeetingPhase
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.io.File
+
+data class MeetingUiState(
+  val modelState: ModelReadyState = ModelReadyState.Checking,
+  val modelError: String? = null,
+  val modelProgress: Float = 0f,
+  val modelProgressLabel: String = "",
+  val phase: MeetingPhase = MeetingPhase.Idle,
+  val progress: Float = 0f,
+  val status: String = "",
+  val engineHint: String = "",
+  val usingFake: Boolean = true,
+  val utterances: List<Utterance> = emptyList(),
+  val transcriptPath: String? = null,
+)
+
+class MeetingViewModel(app: Application) : AndroidViewModel(app) {
+  /** 正式路径：缺模型则联网下载；失败则 Failed（不再默认可开假引擎）。 */
+  private val models = LocalModelProvider(app, allowMissingForDev = false)
+
+  private val _status = MutableStateFlow("准备中")
+  private val _progress = MutableStateFlow(0f)
+  private val _engineHint = MutableStateFlow("")
+  private val _usingFake = MutableStateFlow(true)
+  private val _utterances = MutableStateFlow<List<Utterance>>(emptyList())
+  private val _path = MutableStateFlow<String?>(null)
+
+  private data class LocalBits(
+    val status: String,
+    val progress: Float,
+    val engineHint: String,
+    val usingFake: Boolean,
+    val utterances: List<Utterance>,
+    val path: String?,
+  )
+
+  private val localBits: StateFlow<LocalBits> = combine(
+    combine(_status, _progress, _engineHint, _usingFake) { status, progress, hint, fake ->
+      Quad(status, progress, hint, fake)
+    },
+    _utterances,
+    _path,
+  ) { q, utts, path ->
+    LocalBits(q.a, q.b, q.c, q.d, utts, path)
+  }.stateIn(viewModelScope, SharingStarted.Eagerly, LocalBits("准备中", 0f, "", true, emptyList(), null))
+
+  private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+  val uiState: StateFlow<MeetingUiState> = combine(
+    models.state,
+    models.lastError,
+    models.downloadProgress,
+    MeetingForegroundService.phase,
+    localBits,
+  ) { modelState, modelError, modelProg, phase, local ->
+    MeetingUiState(
+      modelState = modelState,
+      modelError = modelError,
+      modelProgress = modelProg.first,
+      modelProgressLabel = modelProg.second,
+      phase = phase,
+      progress = local.progress,
+      status = local.status,
+      engineHint = local.engineHint,
+      usingFake = local.usingFake,
+      utterances = local.utterances,
+      transcriptPath = local.path,
+    )
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MeetingUiState())
+
+  init {
+    viewModelScope.launch {
+      runCatching { models.ensureReady() }
+        .onSuccess {
+          refreshEngineHint()
+          _status.value = "离线模式就绪 · ${_engineHint.value}"
+        }
+        .onFailure {
+          _status.value = it.message ?: "模型准备失败"
+        }
+    }
+    viewModelScope.launch {
+      MeetingForegroundService.lastEvent.collect { event ->
+        when (event) {
+          is TranscriptEvent.Status -> _status.value = event.message
+          is TranscriptEvent.ModelProgress -> {
+            _progress.value = event.fraction
+            _status.value = event.label
+          }
+          TranscriptEvent.Ready -> {
+            refreshEngineHint()
+            _status.value = "录音中 · ${_engineHint.value}"
+          }
+          is TranscriptEvent.UtteranceSnapshot -> {
+            _utterances.value = event.utterances
+          }
+          is TranscriptEvent.Complete -> {
+            _utterances.value = event.utterances
+            _path.value = event.transcriptPath
+            _progress.value = 1f
+            _status.value = "转写完成" + (event.transcriptPath?.let { " · 已保存" } ?: "")
+          }
+          is TranscriptEvent.Failed -> {
+            _status.value = "错误: ${event.error}"
+            _progress.value = 0f
+          }
+          else -> Unit
+        }
+      }
+    }
+  }
+
+  private fun refreshEngineHint() {
+    val root = File(getApplication<Application>().filesDir, "models")
+    fun ready(rel: String, expected: Long): Boolean {
+      val f = File(root, rel)
+      return f.isFile && HttpModelDownloader.sizeOk(f.length(), expected)
+    }
+    val offlineOk = ModelManifest.archives.flatMap { it.members }.all {
+      ready(it.relativePath, it.expectedBytes)
+    }
+    val vadOk = ModelManifest.files
+      .first { it.id == "silero-vad" }
+      .let { ready(it.relativePath, it.expectedBytes) }
+    val diarOk = ModelManifest.files
+      .filter { it.id.startsWith("nemo-") }
+      .all { ready(it.relativePath, it.expectedBytes) }
+    _usingFake.value = !offlineOk || !vadOk || !diarOk
+    _engineHint.value = buildString {
+      append(if (offlineOk && vadOk) "Offline X-ASR + Silero VAD" else "ASR/VAD 未就绪")
+      append(" · ")
+      append(if (diarOk) "Nemotron offline" else "Diar 未就绪")
+    }
+  }
+
+  fun retryPrepareModels() {
+    viewModelScope.launch {
+      _status.value = "重新准备模型…"
+      runCatching { models.ensureReady() }
+        .onSuccess {
+          refreshEngineHint()
+          _status.value = "离线模式就绪 · ${_engineHint.value}"
+        }
+        .onFailure { _status.value = it.message ?: "模型准备失败" }
+    }
+  }
+
+  fun startMeeting() {
+    _path.value = null
+    _utterances.value = emptyList()
+    _progress.value = 0f
+    _status.value = "正在开始录音…"
+    MeetingForegroundService.start(getApplication())
+  }
+
+  fun stopMeeting() {
+    _status.value = "正在结束并转写…"
+    MeetingForegroundService.stop(getApplication())
+  }
+
+  fun renameSpeaker(speakerId: Int, name: String) {
+    val trimmed = name.trim().ifEmpty { "说话人${speakerId + 1}" }
+    _utterances.value = _utterances.value.map { u ->
+      if (u.speakerId == speakerId) u.copy(displayName = trimmed) else u
+    }
+  }
+}

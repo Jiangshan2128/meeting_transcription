@@ -1,0 +1,330 @@
+package com.example.meetingrecording.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.example.meetingrecording.MainActivity
+import com.example.meetingrecording.R
+import com.example.meetingrecording.data.asr.AsrEngineFactory
+import com.example.meetingrecording.data.diar.DiarEngineFactory
+import com.example.meetingrecording.data.model.LocalModelProvider
+import com.example.meetingrecording.data.offline.DefaultOfflineMeetingPipeline
+import com.example.meetingrecording.data.offline.OfflineDiarBatch
+import com.example.meetingrecording.data.offline.WavPcmRecorder
+import com.example.meetingrecording.data.store.LocalTranscriptStore
+import com.example.meetingrecording.domain.event.TranscriptEvent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** 会议生命周期阶段（离线：录音 → 处理 → 空闲）。 */
+enum class MeetingPhase {
+  Idle,
+  Recording,
+  Processing,
+}
+
+/**
+ * 麦克风类型前台服务（当前默认：离线模式）。
+ * 开始 = 仅录音落盘；结束 = 批处理 ASR+Diar+Fusion。
+ * 流式 MeetingSession 保留在 domain，此处不耦合。
+ */
+class MeetingForegroundService : Service() {
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private var startJob: Job? = null
+  private var stopJob: Job? = null
+  private val stopRequested = AtomicBoolean(false)
+  private var recorder: WavPcmRecorder? = null
+  private var audioFile: File? = null
+
+  override fun onBind(intent: Intent?): IBinder? = null
+
+  override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    when (intent?.action) {
+      ACTION_START -> startMeeting()
+      ACTION_STOP -> stopMeeting()
+      ACTION_RENAME -> Log.i(TAG, "rename ignored in offline FGS（由 UI 本地处理）")
+      ACTION_DIAG_DIAR -> {
+        val name = intent.getStringExtra(EXTRA_WAV_NAME).orEmpty()
+        diagDiar(name)
+      }
+    }
+    return START_NOT_STICKY
+  }
+
+  /** 仅对已落盘 WAV 重跑 Diar，打印 uniqueSpeakers（排查用）。 */
+  private fun diagDiar(wavName: String) {
+    if (wavName.isBlank()) {
+      Log.e(TAG, "diag diar: missing EXTRA_WAV_NAME")
+      stopSelf()
+      return
+    }
+    ensureChannel()
+    runCatching {
+      ServiceCompat.startForeground(
+        this,
+        NOTIFICATION_ID,
+        buildNotification("Diar 诊断中…"),
+        if (Build.VERSION.SDK_INT >= 34) {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+          0
+        },
+      )
+    }
+    setPhase(MeetingPhase.Processing)
+    scope.launch {
+      runCatching {
+        val wav = File(File(filesDir, "recordings"), wavName)
+        check(wav.isFile) { "录音不存在: ${wav.absolutePath}" }
+        val pcm = WavPcmRecorder.readWavAsFloatPcm(wav)
+        val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
+          .ensureReady()
+        val turns = OfflineDiarBatch(DiarEngineFactory.resolveNemoDir(bundle)).diarize(pcm)
+        val ids = turns.map { it.speakerId }.toSortedSet()
+        Log.i(
+          TAG,
+          "diag diar done wav=$wavName turns=${turns.size} uniqueSpeakers=${ids.size} ids=$ids",
+        )
+      }.onFailure {
+        Log.e(TAG, "diag diar failed", it)
+      }
+      setPhase(MeetingPhase.Idle)
+      stopSelfSafely()
+    }
+  }
+
+  private fun startMeeting() {
+    if (_phase.value != MeetingPhase.Idle) {
+      Log.i(TAG, "start ignored: phase=${_phase.value}")
+      return
+    }
+    stopRequested.set(false)
+    ensureChannel()
+    setPhase(MeetingPhase.Recording)
+    _lastEvent.value = TranscriptEvent.Status("正在录音…")
+    ServiceCompat.startForeground(
+      this,
+      NOTIFICATION_ID,
+      buildNotification("会议录音中"),
+      if (Build.VERSION.SDK_INT >= 34) {
+        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+      } else {
+        0
+      },
+    )
+
+    startJob = scope.launch {
+      runCatching {
+        if (stopRequested.get()) return@runCatching
+        val rec = WavPcmRecorder(this@MeetingForegroundService)
+        recorder = rec
+        audioFile = rec.start(scope)
+        _lastEvent.value = TranscriptEvent.Status("录音中（结束后再转写）")
+        Log.i(TAG, "offline recording started ${audioFile?.absolutePath}")
+      }.onFailure {
+        // 结束会议会 cancel startJob；勿把 Processing 打回 Idle
+        if (stopRequested.get() || _phase.value == MeetingPhase.Processing) return@onFailure
+        _lastEvent.value = TranscriptEvent.Failed(it.message ?: "启动录音失败")
+        recorder = null
+        audioFile = null
+        setPhase(MeetingPhase.Idle)
+        stopSelfSafely()
+      }
+    }
+  }
+
+  private fun stopMeeting() {
+    if (stopJob?.isActive == true) {
+      Log.i(TAG, "stop already in progress")
+      return
+    }
+    if (_phase.value == MeetingPhase.Idle) {
+      Log.i(TAG, "stop ignored: already idle")
+      stopSelfSafely()
+      return
+    }
+    if (_phase.value == MeetingPhase.Processing) {
+      Log.i(TAG, "stop ignored: already processing")
+      return
+    }
+    Log.i(TAG, "stop requested → process offline")
+    ensureChannel()
+    runCatching {
+      ServiceCompat.startForeground(
+        this,
+        NOTIFICATION_ID,
+        buildNotification("正在转写…"),
+        if (Build.VERSION.SDK_INT >= 34) {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        } else {
+          0
+        },
+      )
+    }
+    stopRequested.set(true)
+    setPhase(MeetingPhase.Processing)
+    _lastEvent.value = TranscriptEvent.Status("停止录音，准备转写…")
+    startJob?.cancel()
+
+    stopJob = scope.launch {
+      runCatching {
+        val rec = recorder
+        recorder = null
+        val wav = if (rec != null) {
+          rec.stop()
+        } else {
+          audioFile ?: error("无录音文件")
+        }
+        audioFile = wav
+        _lastEvent.value = TranscriptEvent.ModelProgress(0.02f, "读取录音…")
+        val pcm = WavPcmRecorder.readWavAsFloatPcm(wav)
+        Log.i(TAG, "wav loaded samples=${pcm.size} path=${wav.absolutePath}")
+
+        val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
+          .ensureReady()
+        val pipeline = DefaultOfflineMeetingPipeline(
+          xasrOfflineDir = AsrEngineFactory.resolveXasrOfflineDir(bundle),
+          vadModelFile = AsrEngineFactory.resolveVadModelFile(bundle),
+          nemoDir = DiarEngineFactory.resolveNemoDir(bundle),
+          store = LocalTranscriptStore(this@MeetingForegroundService),
+        )
+        val result = pipeline.transcribe(UUID.randomUUID().toString(), pcm) { fraction, label ->
+          _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
+        }
+        _lastEvent.value = TranscriptEvent.Complete(
+          utterances = result.utterances,
+          speakerCount = result.utterances.mapNotNull { it.speakerId }.toSet().size,
+          transcriptPath = result.transcriptPath,
+        )
+        Log.i(TAG, "offline complete utt=${result.utterances.size}")
+      }.onFailure {
+        Log.e(TAG, "offline process failed", it)
+        _lastEvent.value = TranscriptEvent.Failed(it.message ?: "转写失败")
+      }
+      recorder = null
+      setPhase(MeetingPhase.Idle)
+      stopSelfSafely()
+    }
+  }
+
+  private fun stopSelfSafely() {
+    runCatching {
+      ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+    }
+    stopSelf()
+  }
+
+  override fun onDestroy() {
+    stopRequested.set(true)
+    scope.cancel()
+    recorder = null
+    setPhase(MeetingPhase.Idle)
+    super.onDestroy()
+  }
+
+  private fun ensureChannel() {
+    val mgr = getSystemService(NotificationManager::class.java)
+    val channel = NotificationChannel(
+      CHANNEL_ID,
+      getString(R.string.meeting_channel_name),
+      NotificationManager.IMPORTANCE_LOW,
+    )
+    mgr.createNotificationChannel(channel)
+  }
+
+  private fun buildNotification(content: String): Notification {
+    val pending = PendingIntent.getActivity(
+      this,
+      0,
+      Intent(this, MainActivity::class.java),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    return NotificationCompat.Builder(this, CHANNEL_ID)
+      .setContentTitle(getString(R.string.app_name))
+      .setContentText(content)
+      .setSmallIcon(R.mipmap.ic_launcher)
+      .setContentIntent(pending)
+      .setOngoing(true)
+      .build()
+  }
+
+  companion object {
+    private const val TAG = "MeetingFgs"
+    const val ACTION_START = "com.example.meetingrecording.action.START"
+    const val ACTION_STOP = "com.example.meetingrecording.action.STOP"
+    const val ACTION_RENAME = "com.example.meetingrecording.action.RENAME"
+    const val ACTION_DIAG_DIAR = "com.example.meetingrecording.action.DIAG_DIAR"
+    const val EXTRA_SPEAKER_ID = "speaker_id"
+    const val EXTRA_SPEAKER_NAME = "speaker_name"
+    const val EXTRA_WAV_NAME = "wav_name"
+    private const val CHANNEL_ID = "meeting_recording"
+    private const val NOTIFICATION_ID = 42
+
+    private val _phase = MutableStateFlow(MeetingPhase.Idle)
+    val phase: StateFlow<MeetingPhase> = _phase.asStateFlow()
+
+    /** 兼容：非 Idle 即忙碌（录音或转写中）。 */
+    private val _running = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = _running.asStateFlow()
+
+    private val _lastEvent = MutableStateFlow<TranscriptEvent?>(null)
+    val lastEvent: StateFlow<TranscriptEvent?> = _lastEvent.asStateFlow()
+
+    private fun setPhase(p: MeetingPhase) {
+      _phase.value = p
+      _running.value = p != MeetingPhase.Idle
+    }
+
+    fun start(context: Context) {
+      ContextCompatStartForeground(
+        context,
+        Intent(context, MeetingForegroundService::class.java).setAction(ACTION_START),
+      )
+    }
+
+    fun stop(context: Context) {
+      ContextCompatStartForeground(
+        context,
+        Intent(context, MeetingForegroundService::class.java).setAction(ACTION_STOP),
+      )
+    }
+
+    fun rename(context: Context, speakerId: Int, name: String) {
+      ContextCompatStartForeground(
+        context,
+        Intent(context, MeetingForegroundService::class.java)
+          .setAction(ACTION_RENAME)
+          .putExtra(EXTRA_SPEAKER_ID, speakerId)
+          .putExtra(EXTRA_SPEAKER_NAME, name),
+      )
+    }
+  }
+}
+
+private fun ContextCompatStartForeground(context: Context, intent: Intent) {
+  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+    context.startForegroundService(intent)
+  } else {
+    context.startService(intent)
+  }
+}

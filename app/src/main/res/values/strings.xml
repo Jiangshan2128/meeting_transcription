@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Meeting Recording</string>
+    <string name="meeting_channel_name">会议转写</string>
+</resources>
