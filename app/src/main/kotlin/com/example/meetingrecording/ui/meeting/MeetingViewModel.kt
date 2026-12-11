@@ -6,8 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.example.meetingrecording.data.model.LocalModelProvider
 import com.example.meetingrecording.data.model.ModelManifest
 import com.example.meetingrecording.data.model.HttpModelDownloader
+import com.example.meetingrecording.data.voiceprint.LocalVoiceprintStore
+import com.example.meetingrecording.data.voiceprint.VoiceprintEngineFactory
+import com.example.meetingrecording.data.voiceprint.VoiceprintRecorder
 import com.example.meetingrecording.domain.event.TranscriptEvent
 import com.example.meetingrecording.domain.event.Utterance
+import com.example.meetingrecording.domain.port.ModelBundlePaths
 import com.example.meetingrecording.domain.port.ModelReadyState
 import com.example.meetingrecording.service.MeetingForegroundService
 import com.example.meetingrecording.service.MeetingPhase
@@ -33,9 +37,18 @@ data class MeetingUiState(
   val transcriptPath: String? = null,
 )
 
+/** 声纹功能独立 UI 状态（与会议转写状态解耦）。 */
+data class VoiceprintUiState(
+  val recording: Boolean = false,
+  val status: String = "",
+  val names: List<String> = emptyList(),
+)
+
 class MeetingViewModel(app: Application) : AndroidViewModel(app) {
   /** 正式路径：缺模型则联网下载；失败则 Failed（不再默认可开假引擎）。 */
   private val models = LocalModelProvider(app, allowMissingForDev = false)
+  private val voiceprintStore = LocalVoiceprintStore(app)
+  private var bundle: ModelBundlePaths? = null
 
   private val _status = MutableStateFlow("准备中")
   private val _progress = MutableStateFlow(0f)
@@ -43,6 +56,9 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
   private val _usingFake = MutableStateFlow(true)
   private val _utterances = MutableStateFlow<List<Utterance>>(emptyList())
   private val _path = MutableStateFlow<String?>(null)
+  private val _voiceprintRecording = MutableStateFlow(false)
+  private val _voiceprintStatus = MutableStateFlow("")
+  private val _voiceprintNames = MutableStateFlow<List<String>>(emptyList())
 
   private data class LocalBits(
     val status: String,
@@ -87,16 +103,25 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MeetingUiState())
 
+  val voiceprintState: StateFlow<VoiceprintUiState> = combine(
+    _voiceprintRecording, _voiceprintStatus, _voiceprintNames,
+  ) { recording, status, names -> VoiceprintUiState(recording, status, names) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), VoiceprintUiState())
+
   init {
     viewModelScope.launch {
       runCatching { models.ensureReady() }
-        .onSuccess {
+        .onSuccess { b ->
+          bundle = b
           refreshEngineHint()
           _status.value = "离线模式就绪 · ${_engineHint.value}"
         }
         .onFailure {
           _status.value = it.message ?: "模型准备失败"
         }
+    }
+    viewModelScope.launch {
+      _voiceprintNames.value = voiceprintStore.listNames()
     }
     viewModelScope.launch {
       MeetingForegroundService.lastEvent.collect { event ->
@@ -156,7 +181,8 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
     viewModelScope.launch {
       _status.value = "重新准备模型…"
       runCatching { models.ensureReady() }
-        .onSuccess {
+        .onSuccess { b ->
+          bundle = b
           refreshEngineHint()
           _status.value = "离线模式就绪 · ${_engineHint.value}"
         }
@@ -181,6 +207,33 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
     val trimmed = name.trim().ifEmpty { "说话人${speakerId + 1}" }
     _utterances.value = _utterances.value.map { u ->
       if (u.speakerId == speakerId) u.copy(displayName = trimmed) else u
+    }
+  }
+
+  fun recordVoiceprint() {
+    if (_voiceprintRecording.value) return
+    viewModelScope.launch {
+      _voiceprintRecording.value = true
+      _voiceprintStatus.value = "正在录制声纹（3 秒）…"
+      try {
+        val b = bundle ?: error("模型尚未就绪")
+        val pcm = VoiceprintRecorder().record(3f)
+        _voiceprintStatus.value = "正在提取声纹…"
+        val engine = VoiceprintEngineFactory.create(b)
+        val embedding = try {
+          engine.extract(pcm)
+        } finally {
+          runCatching { engine.close() }
+        }
+        val name = "声纹${voiceprintStore.listNames().size + 1}"
+        voiceprintStore.save(name, embedding)
+        _voiceprintNames.value = voiceprintStore.listNames()
+        _voiceprintStatus.value = "已保存「$name」（${embedding.size} 维）"
+      } catch (t: Throwable) {
+        _voiceprintStatus.value = "声纹录制失败: ${t.message}"
+      } finally {
+        _voiceprintRecording.value = false
+      }
     }
   }
 }

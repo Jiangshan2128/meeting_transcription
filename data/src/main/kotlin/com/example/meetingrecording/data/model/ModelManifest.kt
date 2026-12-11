@@ -19,6 +19,9 @@ object ModelManifest {
   private const val SHERPA_XASR_OFFLINE_TAR =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" +
       "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03.tar.bz2"
+  private const val SHERPA_CAMPPUS =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/" +
+      "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 
   /** GitHub → 国内常用代理（按序尝试）。 */
   private fun githubMirrors(originUrl: String): List<String> = listOf(
@@ -69,6 +72,12 @@ object ModelManifest {
       relativePath = "nemotron/silence_embeds.bin",
       downloadUrls = hfUrls("assets/silence_embeds.bin"),
       expectedBytes = 2_048L,
+    ),
+    ModelArtifact(
+      id = "voiceprint-campplus",
+      relativePath = "voiceprint/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+      downloadUrls = githubMirrors(SHERPA_CAMPPUS),
+      expectedBytes = 28_281_165L,
     ),
   )
 

@@ -51,6 +51,7 @@ fun MeetingRoute(
   viewModel: MeetingViewModel = viewModel(),
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
+  val voiceprint by viewModel.voiceprintState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   var pendingStart by remember { mutableStateOf(false) }
   val permissionLauncher = rememberLauncherForActivityResult(
@@ -61,6 +62,17 @@ fun MeetingRoute(
       viewModel.startMeeting()
     } else {
       pendingStart = false
+    }
+  }
+  var pendingVoiceprint by remember { mutableStateOf(false) }
+  val voiceprintPermissionLauncher = rememberLauncherForActivityResult(
+    ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    if (granted && pendingVoiceprint) {
+      pendingVoiceprint = false
+      viewModel.recordVoiceprint()
+    } else {
+      pendingVoiceprint = false
     }
   }
 
@@ -81,6 +93,19 @@ fun MeetingRoute(
     onStop = viewModel::stopMeeting,
     onRename = viewModel::renameSpeaker,
     onRetryModels = viewModel::retryPrepareModels,
+    onRecordVoiceprint = {
+      val granted = ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO,
+      ) == PackageManager.PERMISSION_GRANTED
+      if (granted) {
+        viewModel.recordVoiceprint()
+      } else {
+        pendingVoiceprint = true
+        voiceprintPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    },
+    voiceprint = voiceprint,
     modifier = modifier,
   )
 }
@@ -93,6 +118,8 @@ fun MeetingScreen(
   onStop: () -> Unit,
   onRename: (Int, String) -> Unit,
   onRetryModels: () -> Unit = {},
+  onRecordVoiceprint: () -> Unit = {},
+  voiceprint: VoiceprintUiState = VoiceprintUiState(),
   modifier: Modifier = Modifier,
 ) {
   var renameTarget by remember { mutableStateOf<Utterance?>(null) }
@@ -179,6 +206,26 @@ fun MeetingScreen(
             ) { Text("开始会议") }
           }
         }
+      }
+
+      Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Button(
+          onClick = onRecordVoiceprint,
+          enabled = state.modelState == ModelReadyState.Ready &&
+            state.phase == MeetingPhase.Idle &&
+            !voiceprint.recording,
+        ) {
+          Text(if (voiceprint.recording) "录制中…" else "录制声纹")
+        }
+      }
+      if (voiceprint.status.isNotBlank()) {
+        Text(text = voiceprint.status, style = MaterialTheme.typography.bodyMedium)
+      }
+      if (voiceprint.names.isNotEmpty()) {
+        Text(
+          text = "已登记声纹：" + voiceprint.names.joinToString("、"),
+          style = MaterialTheme.typography.bodySmall,
+        )
       }
 
       Text(
