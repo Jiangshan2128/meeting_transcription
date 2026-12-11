@@ -2,6 +2,7 @@
 
 import kotlin.math.cos
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** The two graphs of a Nemotron-3-Diarization build (LiteRT on the device, a replay of reference data in tests). */
@@ -290,6 +291,9 @@ class Nemotron3Diarizer(
     const val FRONTEND_FRAMES = 104
     const val ROPE_THETA = 10000f
 
+    /** 同一说话人概率掉下去后，停满这么久才切开 turn。不满则并成一条，空隙也算进该 turn。 */
+    const val MIN_TURN_GAP_SEC = 0.25f
+
     /**
      * RoPE cos / sin [T x 64] for positions 0..T-1, as transformers builds them in fp32: inv_freq = 1 / theta^(2j/64),
      * freqs = position * inv_freq (one fp32 product), emb = [freqs, freqs].
@@ -311,17 +315,41 @@ class Nemotron3Diarizer(
       return c to s
     }
 
-    /** Speech segments of [probability > threshold] per speaker: (start frame, end frame exclusive, speaker). */
-    fun segments(logits: FloatArray, frames: Int, threshold: Float = 0.5f): List<IntArray> {
+    /**
+     * 每个说话人各自切 turn，返回 (起始帧, 结束帧不含, speaker)。
+     * 概率高于 [threshold] 的帧属于该通道。中间不高于阈值的空隙不满 [minGapSec] 秒则并进同一条 turn，
+     * 这些空隙帧也算进 turn；停满 [minGapSec] 秒才在最后一帧高于阈值处切开。
+     * 一帧 10 毫秒，0.25 秒即 25 帧。
+     */
+    fun segments(
+      logits: FloatArray,
+      frames: Int,
+      threshold: Float = 0.5f,
+      minGapSec: Float = MIN_TURN_GAP_SEC,
+    ): List<IntArray> {
+      val minGapFrames = (minGapSec.toDouble() * MelFrontend.SAMPLE_RATE / MelFrontend.HOP)
+        .roundToInt()
+        .coerceAtLeast(1)
       val out = mutableListOf<IntArray>()
       for (s in 0 until NUM_SPEAKERS) {
         var start = -1
+        var lastActive = -1
+        var gap = 0
         for (f in 0..frames) {
           val active = f < frames && SpeakerCache.sigmoid(logits[f * NUM_SPEAKERS + s]) > threshold
-          if (active && start < 0) start = f
-          if (!active && start >= 0) {
-            out += intArrayOf(start, f, s)
-            start = -1
+          if (active) {
+            if (start < 0) start = f
+            lastActive = f
+            gap = 0
+          } else if (start >= 0) {
+            gap++
+            // 文件结束时即使空隙不满 minGap，也在最后一帧高于阈值处收尾，不把尾部静音算进 turn
+            if (gap >= minGapFrames || f == frames) {
+              out += intArrayOf(start, lastActive + 1, s)
+              start = -1
+              lastActive = -1
+              gap = 0
+            }
           }
         }
       }
