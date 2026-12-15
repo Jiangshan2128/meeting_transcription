@@ -1,4 +1,4 @@
-﻿package com.example.meetingrecording.data.diar.nemotron
+package com.example.meetingrecording.data.diar.nemotron
 
 import kotlin.math.PI
 import kotlin.math.cos
@@ -25,8 +25,16 @@ import kotlin.math.sqrt
  * that starts 256 samples before their first frame; both give exactly the frames of the continuous stream (a chunk's
  * pre-emphasis restart lands on a zero-weight window sample), so every frame is computed once and cached. A frame is
  * final once the last sample under its non-zero window (160i + 198) has arrived, or when the stream is closed.
+ *
+ * [retainFrames] is fixed at construction. The streaming pass keeps the log-mel cache to reread the ~32 frames that
+ * overlap between chunks; the offline whole-file pass asks for increasing, non-overlapping blocks only, so it turns
+ * retention off and the cache stays empty (the whole-file y buffer is still kept).
  */
-class MelFrontend(private val melFilters: FloatArray, hann: FloatArray) {
+class MelFrontend(
+  private val melFilters: FloatArray,
+  hann: FloatArray,
+  private val retainFrames: Boolean = true,
+) {
 
   private val window = FloatArray(N_FFT)
   private val twiddles = arrayOfNulls<FloatArray>(FACTORS.size)
@@ -44,7 +52,7 @@ class MelFrontend(private val melFilters: FloatArray, hann: FloatArray) {
   var closed = false
     private set
 
-  private var cache = FloatArray(N_MELS * 3000)
+  private var cache = if (retainFrames) FloatArray(N_MELS * 3000) else FloatArray(0)
   private var cachedFrames = 0
 
   // scratch
@@ -114,7 +122,7 @@ class MelFrontend(private val melFilters: FloatArray, hann: FloatArray) {
       }
       check(isFinal(i)) { "frame $i needs samples up to ${HOP * i + LAST_WEIGHTED_OFFSET}, have $numSamples" }
       compute(i, out, dst)
-      if (i == cachedFrames) {
+      if (retainFrames && i == cachedFrames) {
         if ((i + 1) * N_MELS > cache.size) cache = cache.copyOf(maxOf(cache.size * 2, (i + 1) * N_MELS))
         out.copyInto(cache, i * N_MELS, dst, dst + N_MELS)
         cachedFrames++

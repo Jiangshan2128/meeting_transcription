@@ -5,6 +5,7 @@ import com.example.meetingrecording.data.diar.LiteRtNemotronDiarEngine
 import com.example.meetingrecording.data.diar.nemotron.LiteRtGraphs
 import com.example.meetingrecording.data.diar.nemotron.MelFrontend
 import com.example.meetingrecording.data.diar.nemotron.Nemotron3Diarizer
+import com.example.meetingrecording.data.diar.nemotron.Step
 import com.example.meetingrecording.data.diar.nemotron.StreamConfig
 import com.example.meetingrecording.data.litert.LiteRtInferenceOwner
 import com.example.meetingrecording.domain.model.SpeakerTurn
@@ -71,7 +72,7 @@ class OfflineDiarBatch(
         )
         val diarizer = Nemotron3Diarizer(
           g,
-          MelFrontend(melFilters, hann),
+          MelFrontend(melFilters, hann, retainFrames = mode.streamConfig.retainMelFrames),
           silence,
           mode.streamConfig,
         )
@@ -85,18 +86,18 @@ class OfflineDiarBatch(
         )
 
         val tInfer0 = System.nanoTime()
-        val allLogits = ArrayList<Float>()
+        val steps = ArrayList<Step>()
         var totalFrames = 0
         if (mode.useRunFile) {
           onProgress?.invoke(0.62f, "Diar offline runFile（整段，步数少但单步重）…")
-          val steps = diarizer.runFile(pcm)
-          for ((idx, step) in steps.withIndex()) {
-            for (v in step.logits) allLogits += v
+          val fileSteps = diarizer.runFile(pcm)
+          for ((idx, step) in fileSteps.withIndex()) {
+            steps += step
             totalFrames += step.numFrames
-            val frac = (idx + 1).toFloat() / steps.size.coerceAtLeast(1)
+            val frac = (idx + 1).toFloat() / fileSteps.size.coerceAtLeast(1)
             onProgress?.invoke(
               0.62f + 0.26f * frac,
-              "Diar offline 步 ${idx + 1}/${steps.size} frames=$totalFrames",
+              "Diar offline 步 ${idx + 1}/${fileSteps.size} frames=$totalFrames",
             )
             Log.i(
               TAG,
@@ -112,9 +113,8 @@ class OfflineDiarBatch(
           val total = ((pcm.size + chunk - 1) / chunk).coerceAtLeast(1)
           while (offset < pcm.size) {
             val n = minOf(chunk, pcm.size - offset)
-            val steps = diarizer.push(pcm, offset, n)
-            for (step in steps) {
-              for (v in step.logits) allLogits += v
+            for (step in diarizer.push(pcm, offset, n)) {
+              steps += step
               totalFrames += step.numFrames
             }
             offset += n
@@ -125,7 +125,7 @@ class OfflineDiarBatch(
             }
           }
           for (step in diarizer.finish()) {
-            for (v in step.logits) allLogits += v
+            steps += step
             totalFrames += step.numFrames
           }
         }
@@ -134,7 +134,19 @@ class OfflineDiarBatch(
           Log.w(TAG, "离线 Diar 无帧输出")
           return@runOnOwner emptyList()
         }
-        val segs = Nemotron3Diarizer.segments(allLogits.toFloatArray(), totalFrames, threshold)
+        // One contiguous native buffer (4 bytes per logit) instead of an ArrayList<Float> (boxed, then copied again).
+        val logitCount = totalFrames * Nemotron3Diarizer.NUM_SPEAKERS
+        check(steps.sumOf { it.logits.size } == logitCount) {
+          "logits ${steps.sumOf { it.logits.size }} != frames $totalFrames x ${Nemotron3Diarizer.NUM_SPEAKERS}"
+        }
+        val logits = FloatArray(logitCount)
+        var logitOffset = 0
+        for (step in steps) {
+          step.logits.copyInto(logits, logitOffset)
+          logitOffset += step.logits.size
+        }
+        steps.clear() // drop the per-step copies before segmentation
+        val segs = Nemotron3Diarizer.segments(logits, totalFrames, threshold)
         val hopSec = MelFrontend.HOP / MelFrontend.SAMPLE_RATE.toDouble()
         val turns = segs.map { arr ->
           SpeakerTurn(

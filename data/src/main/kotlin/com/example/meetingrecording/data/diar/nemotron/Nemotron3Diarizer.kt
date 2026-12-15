@@ -1,4 +1,4 @@
-﻿package com.example.meetingrecording.data.diar.nemotron
+package com.example.meetingrecording.data.diar.nemotron
 
 import kotlin.math.cos
 import kotlin.math.pow
@@ -37,6 +37,12 @@ data class StreamConfig(
 
   /** Mel frames the frame cursor advances per streaming step. */
   val melFramesPerStep = chunkFrames * SUBSAMPLING
+
+  /**
+   * Whether [MelFrontend] keeps its log-mel cache. Streaming rereads the mel frames that overlap between chunks;
+   * the whole-file offline pass reads increasing, non-overlapping blocks once, so it keeps no history.
+   */
+  val retainMelFrames: Boolean get() = this != OFFLINE
 
   companion object {
     const val SUBSAMPLING = 8
