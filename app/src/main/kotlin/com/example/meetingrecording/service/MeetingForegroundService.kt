@@ -18,7 +18,9 @@ import com.example.meetingrecording.R
 import com.example.meetingrecording.data.asr.AsrEngineFactory
 import com.example.meetingrecording.data.diar.DiarEngineFactory
 import com.example.meetingrecording.data.model.LocalModelProvider
+import com.example.meetingrecording.data.offline.AsrResultFileWriter
 import com.example.meetingrecording.data.offline.DefaultOfflineMeetingPipeline
+import com.example.meetingrecording.data.offline.MeetingOutputConfig
 import com.example.meetingrecording.data.offline.OfflineDiarBatch
 import com.example.meetingrecording.data.offline.WavPcmRecorder
 import com.example.meetingrecording.data.store.LocalTranscriptStore
@@ -65,7 +67,7 @@ class MeetingForegroundService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     when (intent?.action) {
       ACTION_START -> startMeeting()
-      ACTION_STOP -> stopMeeting()
+      ACTION_STOP -> stopMeeting(intent)
       ACTION_RENAME -> Log.i(TAG, "rename ignored in offline FGS（由 UI 本地处理）")
       ACTION_DIAG_DIAR -> {
         val name = intent.getStringExtra(EXTRA_WAV_NAME).orEmpty()
@@ -157,7 +159,7 @@ class MeetingForegroundService : Service() {
     }
   }
 
-  private fun stopMeeting() {
+  private fun stopMeeting(intent: Intent?) {
     if (stopJob?.isActive == true) {
       Log.i(TAG, "stop already in progress")
       return
@@ -171,7 +173,9 @@ class MeetingForegroundService : Service() {
       Log.i(TAG, "stop ignored: already processing")
       return
     }
-    Log.i(TAG, "stop requested → process offline")
+    val runAsr = intent?.getBooleanExtra(EXTRA_RUN_ASR, true) ?: true
+    val runDiar = intent?.getBooleanExtra(EXTRA_RUN_DIAR, true) ?: true
+    Log.i(TAG, "stop requested → process offline asr=$runAsr diar=$runDiar")
     ensureChannel()
     runCatching {
       ServiceCompat.startForeground(
@@ -200,6 +204,23 @@ class MeetingForegroundService : Service() {
           audioFile ?: error("无录音文件")
         }
         audioFile = wav
+        val outputDir = MeetingOutputConfig.load(this@MeetingForegroundService).asrOutputDir
+        val exporter = AsrResultFileWriter(this@MeetingForegroundService, outputDir)
+        val exportedWav = runCatching { exporter.copyFile(wav, wav.name) }
+          .onFailure { Log.e(TAG, "保存录音到下载目录失败", it) }
+          .getOrNull()
+        if (exportedWav != null) {
+          Log.i(TAG, "录音已写入 $exportedWav")
+        }
+        if (!runAsr && !runDiar) {
+          _lastEvent.value = TranscriptEvent.Complete(
+            utterances = emptyList(),
+            speakerCount = 0,
+            audioExportPath = exportedWav,
+          )
+          Log.i(TAG, "ASR 与 Diar 均关闭，仅保存录音")
+          return@runCatching
+        }
         _lastEvent.value = TranscriptEvent.ModelProgress(0.02f, "读取录音…")
         val pcm = WavPcmRecorder.readWavAsFloatPcm(wav)
         Log.i(TAG, "wav loaded samples=${pcm.size} path=${wav.absolutePath}")
@@ -207,20 +228,32 @@ class MeetingForegroundService : Service() {
         val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
           .ensureReady()
         val voiceprintAttribution = buildVoiceprintAttribution(bundle)
+        val meetingId = UUID.randomUUID().toString()
         val pipeline = DefaultOfflineMeetingPipeline(
           xasrOfflineDir = AsrEngineFactory.resolveXasrOfflineDir(bundle),
           vadModelFile = AsrEngineFactory.resolveVadModelFile(bundle),
           nemoDir = DiarEngineFactory.resolveNemoDir(bundle),
           store = LocalTranscriptStore(this@MeetingForegroundService),
           voiceprintAttribution = voiceprintAttribution,
+          onAsrResult = { id, deltas ->
+            val path = exporter.write(id, deltas)
+            Log.i(TAG, "ASR 文本已写入 $path")
+          },
         )
-        val result = pipeline.transcribe(UUID.randomUUID().toString(), pcm) { fraction, label ->
-          _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
-        }
+        val result = pipeline.transcribe(
+          meetingId,
+          pcm,
+          onProgress = { fraction, label ->
+            _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
+          },
+          runAsr = runAsr,
+          runDiar = runDiar,
+        )
         _lastEvent.value = TranscriptEvent.Complete(
           utterances = result.utterances,
           speakerCount = result.utterances.mapNotNull { it.speakerId }.toSet().size,
           transcriptPath = result.transcriptPath,
+          audioExportPath = exportedWav,
         )
         Log.i(TAG, "offline complete utt=${result.utterances.size}")
       }.onFailure {
@@ -293,6 +326,8 @@ class MeetingForegroundService : Service() {
     const val EXTRA_SPEAKER_ID = "speaker_id"
     const val EXTRA_SPEAKER_NAME = "speaker_name"
     const val EXTRA_WAV_NAME = "wav_name"
+    const val EXTRA_RUN_ASR = "run_asr"
+    const val EXTRA_RUN_DIAR = "run_diar"
     private const val CHANNEL_ID = "meeting_recording"
     private const val NOTIFICATION_ID = 42
 
@@ -318,10 +353,13 @@ class MeetingForegroundService : Service() {
       )
     }
 
-    fun stop(context: Context) {
+    fun stop(context: Context, runAsr: Boolean = true, runDiar: Boolean = true) {
       ContextCompatStartForeground(
         context,
-        Intent(context, MeetingForegroundService::class.java).setAction(ACTION_STOP),
+        Intent(context, MeetingForegroundService::class.java)
+          .setAction(ACTION_STOP)
+          .putExtra(EXTRA_RUN_ASR, runAsr)
+          .putExtra(EXTRA_RUN_DIAR, runDiar),
       )
     }
 

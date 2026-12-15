@@ -35,6 +35,9 @@ data class MeetingUiState(
   val usingFake: Boolean = true,
   val utterances: List<Utterance> = emptyList(),
   val transcriptPath: String? = null,
+  val audioExportPath: String? = null,
+  val runAsr: Boolean = true,
+  val runDiar: Boolean = true,
 )
 
 /** 声纹功能独立 UI 状态（与会议转写状态解耦）。 */
@@ -56,6 +59,9 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
   private val _usingFake = MutableStateFlow(true)
   private val _utterances = MutableStateFlow<List<Utterance>>(emptyList())
   private val _path = MutableStateFlow<String?>(null)
+  private val _audioExport = MutableStateFlow<String?>(null)
+  private val _runAsr = MutableStateFlow(true)
+  private val _runDiar = MutableStateFlow(true)
   private val _voiceprintRecording = MutableStateFlow(false)
   private val _voiceprintStatus = MutableStateFlow("")
   private val _voiceprintNames = MutableStateFlow<List<String>>(emptyList())
@@ -67,6 +73,9 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
     val usingFake: Boolean,
     val utterances: List<Utterance>,
     val path: String?,
+    val audioExportPath: String?,
+    val runAsr: Boolean,
+    val runDiar: Boolean,
   )
 
   private val localBits: StateFlow<LocalBits> = combine(
@@ -75,9 +84,14 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
     },
     _utterances,
     _path,
-  ) { q, utts, path ->
-    LocalBits(q.a, q.b, q.c, q.d, utts, path)
-  }.stateIn(viewModelScope, SharingStarted.Eagerly, LocalBits("准备中", 0f, "", true, emptyList(), null))
+    combine(_audioExport, _runAsr, _runDiar) { audio, asr, diar -> Triple(audio, asr, diar) },
+  ) { q, utts, path, flags ->
+    LocalBits(q.a, q.b, q.c, q.d, utts, path, flags.first, flags.second, flags.third)
+  }.stateIn(
+    viewModelScope,
+    SharingStarted.Eagerly,
+    LocalBits("准备中", 0f, "", true, emptyList(), null, null, true, true),
+  )
 
   private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
@@ -100,6 +114,9 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
       usingFake = local.usingFake,
       utterances = local.utterances,
       transcriptPath = local.path,
+      audioExportPath = local.audioExportPath,
+      runAsr = local.runAsr,
+      runDiar = local.runDiar,
     )
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), MeetingUiState())
 
@@ -141,8 +158,12 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
           is TranscriptEvent.Complete -> {
             _utterances.value = event.utterances
             _path.value = event.transcriptPath
+            _audioExport.value = event.audioExportPath
             _progress.value = 1f
-            _status.value = "转写完成" + (event.transcriptPath?.let { " · 已保存" } ?: "")
+            _status.value = when {
+              event.utterances.isEmpty() && event.transcriptPath == null -> "录音已保存"
+              else -> "处理完成" + (event.transcriptPath?.let { " · 已保存" } ?: "")
+            }
           }
           is TranscriptEvent.Failed -> {
             _status.value = "错误: ${event.error}"
@@ -192,6 +213,7 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
 
   fun startMeeting() {
     _path.value = null
+    _audioExport.value = null
     _utterances.value = emptyList()
     _progress.value = 0f
     _status.value = "正在开始录音…"
@@ -199,8 +221,18 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
   }
 
   fun stopMeeting() {
-    _status.value = "正在结束并转写…"
-    MeetingForegroundService.stop(getApplication())
+    _status.value = "正在结束并处理…"
+    MeetingForegroundService.stop(getApplication(), _runAsr.value, _runDiar.value)
+  }
+
+  fun setRunAsr(enabled: Boolean) {
+    if (MeetingForegroundService.phase.value == MeetingPhase.Processing) return
+    _runAsr.value = enabled
+  }
+
+  fun setRunDiar(enabled: Boolean) {
+    if (MeetingForegroundService.phase.value == MeetingPhase.Processing) return
+    _runDiar.value = enabled
   }
 
   fun renameSpeaker(speakerId: Int, name: String) {

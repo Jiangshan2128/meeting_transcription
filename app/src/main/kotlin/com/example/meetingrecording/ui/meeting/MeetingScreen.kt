@@ -23,6 +23,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
@@ -31,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -94,6 +96,8 @@ fun MeetingRoute(
     },
     onStop = viewModel::stopMeeting,
     onRename = viewModel::renameSpeaker,
+    onRunAsrChange = viewModel::setRunAsr,
+    onRunDiarChange = viewModel::setRunDiar,
     onRetryModels = viewModel::retryPrepareModels,
     onRecordVoiceprint = { name ->
       val granted = ContextCompat.checkSelfPermission(
@@ -119,6 +123,8 @@ fun MeetingScreen(
   onStart: () -> Unit,
   onStop: () -> Unit,
   onRename: (Int, String) -> Unit,
+  onRunAsrChange: (Boolean) -> Unit,
+  onRunDiarChange: (Boolean) -> Unit,
   onRetryModels: () -> Unit = {},
   onRecordVoiceprint: (String) -> Unit = {},
   voiceprint: VoiceprintUiState = VoiceprintUiState(),
@@ -185,6 +191,18 @@ fun MeetingScreen(
         )
       }
       Text(text = state.status, style = MaterialTheme.typography.bodyLarge)
+      PipelineToggle(
+        label = "Turn on/off ASR",
+        checked = state.runAsr,
+        enabled = state.phase != MeetingPhase.Processing,
+        onCheckedChange = onRunAsrChange,
+      )
+      PipelineToggle(
+        label = "Turn on/off Diar",
+        checked = state.runDiar,
+        enabled = state.phase != MeetingPhase.Processing,
+        onCheckedChange = onRunDiarChange,
+      )
       if (state.phase == MeetingPhase.Processing) {
         LinearProgressIndicator(
           progress = { state.progress.coerceIn(0f, 1f) },
@@ -193,6 +211,9 @@ fun MeetingScreen(
       }
       state.transcriptPath?.let {
         Text(text = "已保存：$it", style = MaterialTheme.typography.bodySmall)
+      }
+      state.audioExportPath?.let {
+        Text(text = "录音：$it", style = MaterialTheme.typography.bodySmall)
       }
 
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -245,7 +266,7 @@ fun MeetingScreen(
       Text(
         text = when (state.phase) {
           MeetingPhase.Recording -> "录音中…"
-          MeetingPhase.Processing -> "正在 ASR + 说话人分离…"
+          MeetingPhase.Processing -> "正在处理…"
           MeetingPhase.Idle -> if (state.utterances.isEmpty()) "转写结果" else "转写结果（点说话人可改名）"
         },
         style = MaterialTheme.typography.titleMedium,
@@ -337,5 +358,22 @@ fun MeetingScreen(
         TextButton(onClick = { voiceprintDialog = false }) { Text("取消") }
       },
     )
+  }
+}
+
+@Composable
+private fun PipelineToggle(
+  label: String,
+  checked: Boolean,
+  enabled: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+) {
+  Row(
+    modifier = Modifier.fillMaxWidth(),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Text(text = label, style = MaterialTheme.typography.bodyLarge)
+    Switch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
   }
 }

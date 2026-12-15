@@ -25,5 +25,7 @@ interface OfflineMeetingPipeline {
     meetingId: String,
     pcm16kMono: FloatArray,
     onProgress: ((Float, String) -> Unit)? = null,
+    runAsr: Boolean = true,
+    runDiar: Boolean = true,
   ): OfflineMeetingResult
 }

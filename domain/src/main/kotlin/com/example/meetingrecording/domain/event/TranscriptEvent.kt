@@ -23,6 +23,7 @@ sealed interface TranscriptEvent {
     val utterances: List<Utterance>,
     val speakerCount: Int? = null,
     val transcriptPath: String? = null,
+    val audioExportPath: String? = null,
   ) : TranscriptEvent
 
   data class Failed(val error: String) : TranscriptEvent
