@@ -24,8 +24,10 @@ class WavPcmWindowSource(file: File) : PcmWindowSource, Closeable {
     val fileLength = file.length()
     val r = RandomAccessFile(file, "r")
     var offset = -1L
+    var dataBytes = 0L
     var audioFormat = 0
     var channels = 0
+    var sampleRate = 0
     var bits = 0
     try {
       check(fileLength >= 12) { "WAV 太短: ${file.absolutePath}" }
@@ -50,19 +52,23 @@ class WavPcmWindowSource(file: File) : PcmWindowSource, Closeable {
           val bb = ByteBuffer.wrap(fmt).order(ByteOrder.LITTLE_ENDIAN)
           audioFormat = bb.getShort(0).toInt()
           channels = bb.getShort(2).toInt()
+          sampleRate = bb.getInt(4)
           bits = bb.getShort(14).toInt()
         } else if (id == "data") {
           offset = body
+          // use the declared data length (clamped to the file), not everything after the header
+          dataBytes = minOf(size, (fileLength - body).coerceAtLeast(0L))
           break
         }
         pos = body + size + (size and 1L)
       }
       check(offset >= 0 && offset <= fileLength) { "WAV 缺少 data 块: ${file.absolutePath}" }
-      check(audioFormat == 1 && channels == 1 && bits == 16) {
-        "仅支持 16-bit PCM 单声道 WAV: ${file.absolutePath} (format=$audioFormat channels=$channels bits=$bits)"
+      check(audioFormat == 1 && channels == 1 && bits == 16 && sampleRate == SAMPLE_RATE) {
+        "仅支持 16 kHz 单声道 16-bit PCM WAV: ${file.absolutePath} " +
+          "(sampleRate=$sampleRate format=$audioFormat channels=$channels bits=$bits)"
       }
       dataOffset = offset
-      sampleCount = (fileLength - dataOffset) / 2
+      sampleCount = dataBytes / 2
       raf = r
     } catch (e: Throwable) {
       r.close()
@@ -97,5 +103,6 @@ class WavPcmWindowSource(file: File) : PcmWindowSource, Closeable {
 
   private companion object {
     const val CHUNK_SAMPLES = 4096
+    const val SAMPLE_RATE = 16_000
   }
 }

@@ -2,6 +2,7 @@ package com.example.meetingrecording.data.offline
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
@@ -45,25 +46,85 @@ class WavPcmWindowSourceTest {
     }
   }
 
-  private fun writeWav(samples: ShortArray): File {
-    val dataBytes = samples.size * 2
+  @Test
+  fun ignoresChunksAfterData() {
+    val samples = shortArrayOf(1000, -1000, 2000)
+    val file = writeWav(samples, trailing = listChunk())
+    try {
+      WavPcmWindowSource(file).use { source ->
+        assertEquals(samples.size.toLong(), source.sampleCount)
+        val out = FloatArray(samples.size + 1) { 1f }
+        source.read(0, out)
+        assertArrayEquals(
+          floatArrayOf(1000 / 32768f, -1000 / 32768f, 2000 / 32768f, 0f),
+          out,
+          0f,
+        )
+      }
+    } finally {
+      file.delete()
+    }
+  }
+
+  @Test
+  fun clampsDeclaredDataSizeToFileLength() {
+    val samples = shortArrayOf(1, 2, 3)
+    val file = writeWav(samples, declaredDataBytes = samples.size * 2 + 1000)
+    try {
+      WavPcmWindowSource(file).use { source ->
+        assertEquals(samples.size.toLong(), source.sampleCount)
+      }
+    } finally {
+      file.delete()
+    }
+  }
+
+  @Test
+  fun rejectsNon16kSampleRate() {
+    val file = writeWav(shortArrayOf(1, 2, 3), sampleRate = 48_000)
+    try {
+      val failure = runCatching { WavPcmWindowSource(file).use {} }.exceptionOrNull()
+      assertTrue(failure is IllegalStateException)
+      assertTrue(failure?.message?.contains("sampleRate=48000") == true)
+    } finally {
+      file.delete()
+    }
+  }
+
+  private fun listChunk(): ByteArray {
+    val body = "INFOISFT".toByteArray(Charsets.US_ASCII)
+    return ByteBuffer.allocate(8 + body.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+      put("LIST".toByteArray(Charsets.US_ASCII))
+      putInt(body.size)
+      put(body)
+    }.array()
+  }
+
+  private fun writeWav(
+    samples: ShortArray,
+    sampleRate: Int = 16_000,
+    declaredDataBytes: Int = samples.size * 2,
+    trailing: ByteArray = ByteArray(0),
+  ): File {
+    val actualDataBytes = samples.size * 2
     val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
     header.put("RIFF".toByteArray())
-    header.putInt(36 + dataBytes)
+    header.putInt(36 + declaredDataBytes + trailing.size)
     header.put("WAVE".toByteArray())
     header.put("fmt ".toByteArray())
     header.putInt(16)
     header.putShort(1)
     header.putShort(1)
-    header.putInt(16_000)
-    header.putInt(16_000 * 2)
+    header.putInt(sampleRate)
+    header.putInt(sampleRate * 2)
     header.putShort(2)
     header.putShort(16)
     header.put("data".toByteArray())
-    header.putInt(dataBytes)
-    val bytes = ByteBuffer.allocate(44 + dataBytes).order(ByteOrder.LITTLE_ENDIAN)
+    header.putInt(declaredDataBytes)
+    val bytes = ByteBuffer.allocate(44 + actualDataBytes + trailing.size).order(ByteOrder.LITTLE_ENDIAN)
     bytes.put(header.array())
     for (s in samples) bytes.putShort(s)
+    bytes.put(trailing)
     val file = Files.createTempFile("wav-window", ".wav").toFile()
     file.writeBytes(bytes.array())
     return file
