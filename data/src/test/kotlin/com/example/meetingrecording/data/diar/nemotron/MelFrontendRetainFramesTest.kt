@@ -15,29 +15,53 @@ class MelFrontendRetainFramesTest {
 
   @Test
   fun blocksWithoutRetentionMatchRetainedFrames() {
-    val melFilters = FloatArray(MelFrontend.N_MELS * MelFrontend.N_BINS) { (it % 97 + 1) / 1000f }
-    val hann = FloatArray(MelFrontend.WIN_LENGTH) { 0.5f - 0.5f * sin(it * 2.0 * Math.PI / MelFrontend.WIN_LENGTH).toFloat() }
-    val samples = FloatArray(32_000) { sin(it * 0.03).toFloat() * 0.5f }
-    val retained = MelFrontend(melFilters, hann, retainFrames = true).apply {
+    val retained = frontend(retainFrames = true).apply {
       append(samples)
       close()
     }
-    val discarded = MelFrontend(melFilters, hann, retainFrames = false).apply {
+    val discarded = frontend(retainFrames = false).apply {
       append(samples)
       close()
     }
-    val frames = samples.size / MelFrontend.HOP
-    val expected = FloatArray(Nemotron3Diarizer.FRONTEND_FRAMES * MelFrontend.N_MELS)
-    val actual = FloatArray(Nemotron3Diarizer.FRONTEND_FRAMES * MelFrontend.N_MELS)
+    assertBlocksEqual(retained, discarded, samples.size / MelFrontend.HOP)
+  }
+
+  @Test
+  fun attachedSourceMatchesAppendedPreEmphasis() {
+    val appended = frontend(retainFrames = false).apply {
+      append(samples)
+      close()
+    }
+    val attached = frontend(retainFrames = false).apply {
+      attachSource(samples)
+      close()
+    }
+    // include the frame centered at the end of the stream (closed zero padding)
+    assertBlocksEqual(appended, attached, samples.size / MelFrontend.HOP + 1)
+  }
+
+  private fun assertBlocksEqual(expected: MelFrontend, actual: MelFrontend, frames: Int) {
+    val expectedRows = FloatArray(Nemotron3Diarizer.FRONTEND_FRAMES * MelFrontend.N_MELS)
+    val actualRows = FloatArray(Nemotron3Diarizer.FRONTEND_FRAMES * MelFrontend.N_MELS)
     var first = 0
     while (first < frames) {
       val count = minOf(Nemotron3Diarizer.FRONTEND_FRAMES, frames - first)
-      expected.fill(0f)
-      actual.fill(0f)
-      retained.frames(first, count, expected)
-      discarded.frames(first, count, actual)
-      assertArrayEquals(expected, actual, 0f)
+      expectedRows.fill(0f)
+      actualRows.fill(0f)
+      expected.frames(first, count, expectedRows)
+      actual.frames(first, count, actualRows)
+      assertArrayEquals(expectedRows, actualRows, 0f)
       first += count
     }
+  }
+
+  private fun frontend(retainFrames: Boolean) = MelFrontend(melFilters, hann, retainFrames = retainFrames)
+
+  private companion object {
+    val melFilters = FloatArray(MelFrontend.N_MELS * MelFrontend.N_BINS) { (it % 97 + 1) / 1000f }
+    val hann = FloatArray(MelFrontend.WIN_LENGTH) {
+      0.5f - 0.5f * sin(it * 2.0 * Math.PI / MelFrontend.WIN_LENGTH).toFloat()
+    }
+    val samples = FloatArray(32_000) { sin(it * 0.03).toFloat() * 0.5f }
   }
 }

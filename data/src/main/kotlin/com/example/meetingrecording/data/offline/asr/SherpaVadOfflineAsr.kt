@@ -17,6 +17,7 @@ import java.io.File
  * 对齐 HJ01 [FileAsrSession] 流程；与流式 [com.example.meetingrecording.data.asr.SherpaXAsrEngine] 完全分离。
  *
  * 长音频直接丢 Offline Zipformer 易触发 ORT Reshape，必须先 VAD 切短段。
+ * 每切出一句就立刻识别并 `vad.pop()` 释放该句采样，只保留 (startSec, endSec, text)，不先收集全部语音段。
  */
 class SherpaVadOfflineAsr(
   private val offlineDir: File,
@@ -36,38 +37,73 @@ class SherpaVadOfflineAsr(
     val recognizer = createOfflineRecognizer()
     val vad = createVad()
     return try {
-      onProgress?.invoke(0.10f, "VAD 分段中…")
-      val segments = collectSpeechSegments(vad, pcm, sampleRate)
-      Log.i(TAG, "VAD 分段完成 count=${segments.size} pcm=${pcm.size}")
-      if (segments.isEmpty()) {
+      val windowSize = vad.config.sileroVadModelConfig.windowSize
+      require(windowSize > 0) { "VAD windowSize 必须 > 0" }
+      onProgress?.invoke(0.10f, "VAD 分段并识别中…")
+      val deltas = ArrayList<AsrDelta>()
+      var usableSegments = 0
+      var lastProgress = -1f
+
+      fun reportProgress(processed: Int) {
+        val frac = if (pcm.isEmpty()) 1f else processed.toFloat() / pcm.size
+        if (frac - lastProgress >= 0.02f) {
+          lastProgress = frac
+          onProgress?.invoke(0.10f + 0.35f * frac, "Offline ASR 识别中 ${"%.0f".format(frac * 100)}%")
+        }
+      }
+
+      // 对齐 sherpa-onnx vad-with-offline-asr：切出一句就识别，识别完 pop 释放该句采样。
+      fun drain() {
+        while (!vad.empty()) {
+          val segment = vad.front()
+          val samples = segment.samples
+          if (isUsableSegment(samples.size, sampleRate, minSegmentSeconds)) {
+            val startSec = segment.start / sampleRate.toDouble()
+            val endSec = (segment.start + samples.size) / sampleRate.toDouble()
+            val index = usableSegments++
+            val text = recognizeSegment(recognizer, samples, sampleRate)
+            if (text.isNotEmpty()) {
+              deltas += AsrDelta(
+                text = text,
+                startSec = startSec,
+                endSec = endSec,
+                isFinal = true,
+                tokenStartsSec = tokenStartsSec(text, startSec, endSec),
+              )
+              Log.i(
+                TAG,
+                "seg#$index [${"%.2f".format(startSec)}-${"%.2f".format(endSec)}] " +
+                  "text=${text.take(40)}",
+              )
+            }
+          }
+          vad.pop()
+        }
+      }
+
+      var offset = 0
+      while (offset + windowSize <= pcm.size) {
+        vad.acceptWaveform(pcm.copyOfRange(offset, offset + windowSize))
+        drain()
+        offset += windowSize
+        reportProgress(offset)
+      }
+      // 官方 VAD+ASR：尾窗不足时补零再 flush
+      if (offset < pcm.size) {
+        val padded = FloatArray(windowSize)
+        System.arraycopy(pcm, offset, padded, 0, pcm.size - offset)
+        vad.acceptWaveform(padded)
+        drain()
+      }
+      vad.flush()
+      drain()
+      reportProgress(pcm.size)
+      Log.i(TAG, "VAD+ASR 完成 segments=$usableSegments deltas=${deltas.size} pcm=${pcm.size}")
+      if (usableSegments == 0) {
         onProgress?.invoke(0.45f, "VAD 未检测到有效语音")
-        return emptyList()
+      } else {
+        onProgress?.invoke(0.45f, "ASR 完成（${deltas.size} 句）")
       }
-      onProgress?.invoke(0.15f, "Offline ASR 解码 ${segments.size} 段…")
-      val deltas = ArrayList<AsrDelta>(segments.size)
-      for ((index, seg) in segments.withIndex()) {
-        val text = recognizeSegment(recognizer, seg.samples, sampleRate)
-        if (text.isNotEmpty()) {
-          val tokenStarts = seg.tokenStartsSec(text)
-          deltas += AsrDelta(
-            text = text,
-            startSec = seg.startSec,
-            endSec = seg.endSec,
-            isFinal = true,
-            tokenStartsSec = tokenStarts,
-          )
-          Log.i(
-            TAG,
-            "seg#$index [${"%.2f".format(seg.startSec)}-${"%.2f".format(seg.endSec)}] " +
-              "text=${text.take(40)}",
-          )
-        }
-        if (index % 2 == 0 || index == segments.lastIndex) {
-          val frac = (index + 1).toFloat() / segments.size
-          onProgress?.invoke(0.15f + 0.30f * frac, "Offline ASR ${index + 1}/${segments.size}")
-        }
-      }
-      onProgress?.invoke(0.45f, "ASR 完成（${deltas.size} 句）")
       deltas
     } finally {
       runCatching { vad.release() }
@@ -116,43 +152,6 @@ class SherpaVadOfflineAsr(
     return Vad(null, config)
   }
 
-  private fun collectSpeechSegments(
-    vad: Vad,
-    samples: FloatArray,
-    sampleRate: Int,
-  ): List<TimedSegment> {
-    val windowSize = vad.config.sileroVadModelConfig.windowSize
-    require(windowSize > 0) { "VAD windowSize 必须 > 0" }
-    val out = ArrayList<TimedSegment>()
-    fun drain() {
-      while (!vad.empty()) {
-        val segment = vad.front()
-        if (isUsableSegment(segment.samples.size, sampleRate, minSegmentSeconds)) {
-          val startSec = segment.start / sampleRate.toDouble()
-          val endSec = (segment.start + segment.samples.size) / sampleRate.toDouble()
-          out += TimedSegment(startSec, endSec, segment.samples)
-        }
-        vad.pop()
-      }
-    }
-    var offset = 0
-    while (offset + windowSize <= samples.size) {
-      vad.acceptWaveform(samples.copyOfRange(offset, offset + windowSize))
-      drain()
-      offset += windowSize
-    }
-    // 官方 VAD+ASR：尾窗不足时补零再 flush
-    if (offset < samples.size) {
-      val padded = FloatArray(windowSize)
-      System.arraycopy(samples, offset, padded, 0, samples.size - offset)
-      vad.acceptWaveform(padded)
-      drain()
-    }
-    vad.flush()
-    drain()
-    return out
-  }
-
   private fun recognizeSegment(
     recognizer: OfflineRecognizer,
     samples: FloatArray,
@@ -168,19 +167,13 @@ class SherpaVadOfflineAsr(
     }
   }
 
-  private data class TimedSegment(
-    val startSec: Double,
-    val endSec: Double,
-    val samples: FloatArray,
-  ) {
-    /** 无 token 时间时按段长均分，便于 Fusion 贴说话人。 */
-    fun tokenStartsSec(text: String): List<Double>? {
-      val cps = text.codePointCount(0, text.length)
-      if (cps <= 0) return null
-      val dur = (endSec - startSec).coerceAtLeast(1e-3)
-      val step = dur / cps
-      return (0 until cps).map { startSec + it * step }
-    }
+  /** 无 token 时间时按段长均分，便于 Fusion 贴说话人。 */
+  private fun tokenStartsSec(text: String, startSec: Double, endSec: Double): List<Double>? {
+    val cps = text.codePointCount(0, text.length)
+    if (cps <= 0) return null
+    val dur = (endSec - startSec).coerceAtLeast(1e-3)
+    val step = dur / cps
+    return (0 until cps).map { startSec + it * step }
   }
 
   companion object {

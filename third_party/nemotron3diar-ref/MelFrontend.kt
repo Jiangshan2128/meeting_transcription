@@ -28,7 +28,11 @@ import kotlin.math.sqrt
  *
  * [retainFrames] is fixed at construction. The streaming pass keeps the log-mel cache to reread the ~32 frames that
  * overlap between chunks; the offline whole-file pass asks for increasing, non-overlapping blocks only, so it turns
- * retention off and the cache stays empty (the whole-file y buffer is still kept).
+ * retention off and the cache stays empty.
+ *
+ * The streaming pass copies pre-emphasized samples into its own growing `y`. The offline whole-file pass may instead
+ * call [attachSource] with the caller's samples: pre-emphasis is applied as each frame is computed, so no second
+ * whole-file array is built. The attached array must not change before its frames are computed.
  */
 class MelFrontend(
   private val melFilters: FloatArray,
@@ -41,8 +45,11 @@ class MelFrontend(
   private val filterStart = IntArray(N_MELS)
   private val filterEnd = IntArray(N_MELS)
 
-  private var y = FloatArray(SAMPLE_RATE * 30)
+  private var y = FloatArray(0)
   private var lastX = 0f
+
+  /** Whole-file source attached in place by [attachSource]; null while streaming through [append]. */
+  private var source: FloatArray? = null
 
   /** Samples appended so far. */
   var numSamples = 0
@@ -94,13 +101,30 @@ class MelFrontend(
   /** Appends [count] samples of the stream (float PCM, int16 / 32768 scale). */
   fun append(x: FloatArray, offset: Int = 0, count: Int = x.size - offset) {
     check(!closed) { "stream closed" }
-    if (numSamples + count > y.size) y = y.copyOf(maxOf(y.size * 2, numSamples + count))
+    check(source == null) { "whole-file source already attached" }
+    if (numSamples + count > y.size) {
+      val capacity =
+        if (y.isEmpty()) maxOf(SAMPLE_RATE * 30, numSamples + count) else maxOf(y.size * 2, numSamples + count)
+      y = y.copyOf(capacity)
+    }
     for (j in 0 until count) {
       val xi = x[offset + j]
       y[numSamples + j] = if (numSamples + j == 0) xi else xi - PREEMPHASIS * lastX
       lastX = xi
     }
     numSamples += count
+  }
+
+  /**
+   * Whole-file mode: uses [samples] in place as the stream (after the offline pass closes it), computing pre-emphasis
+   * y[n] = x[n] - 0.97 x[n-1] inside [compute] instead of copying it into `y`. The array must stay unchanged while
+   * its frames are computed.
+   */
+  fun attachSource(samples: FloatArray) {
+    check(!closed) { "stream closed" }
+    check(source == null && numSamples == 0) { "samples or a source already set" }
+    source = samples
+    numSamples = samples.size
   }
 
   /** Marks the end of the stream. */
@@ -132,9 +156,22 @@ class MelFrontend(
 
   private fun compute(i: Int, out: FloatArray, dst: Int) {
     val start = HOP * i - N_FFT / 2
-    for (o in 0 until N_FFT) {
-      val n = start + o
-      buf[o] = (if (n in 0 until numSamples) y[n] else 0f) * window[o]
+    val samples = source
+    if (samples != null) {
+      for (o in 0 until N_FFT) {
+        val n = start + o
+        val sample = when {
+          n !in 0 until numSamples -> 0f
+          n == 0 -> samples[0]
+          else -> samples[n] - PREEMPHASIS * samples[n - 1]
+        }
+        buf[o] = sample * window[o]
+      }
+    } else {
+      for (o in 0 until N_FFT) {
+        val n = start + o
+        buf[o] = (if (n in 0 until numSamples) y[n] else 0f) * window[o]
+      }
     }
     val hc = rfft(buf, tmp) // halfcomplex: r0, r1, i1, ..., r255, i255, r256
     power[0] = square(hc[0], 0f)

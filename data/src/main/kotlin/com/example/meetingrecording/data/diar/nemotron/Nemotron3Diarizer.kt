@@ -236,7 +236,8 @@ class Nemotron3Diarizer(
   fun runFile(samples: FloatArray): List<Step> {
     check(nextChunk == 0 && !finished) { "runFile needs a fresh diarizer" }
     finished = true
-    mel.append(samples)
+    // Whole-file source: no pre-emphasized copy, pre-emphasis is applied while each frame is computed.
+    mel.attachSource(samples)
     mel.close()
     val valid = samples.size / MelFrontend.HOP
     val frames = valid + 1
