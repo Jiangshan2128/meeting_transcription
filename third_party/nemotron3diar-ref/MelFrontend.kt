@@ -31,8 +31,8 @@ import kotlin.math.sqrt
  * retention off and the cache stays empty.
  *
  * The streaming pass copies pre-emphasized samples into its own growing `y`. The offline whole-file pass may instead
- * call [attachSource] with the caller's samples: pre-emphasis is applied as each frame is computed, so no second
- * whole-file array is built. The attached array must not change before its frames are computed.
+ * call [attachSource] with a window source: each [frames] call reads only the raw samples its block needs and applies
+ * pre-emphasis while computing the frame, so neither a whole-file pre-emphasized array nor the whole PCM is kept.
  */
 class MelFrontend(
   private val melFilters: FloatArray,
@@ -48,8 +48,12 @@ class MelFrontend(
   private var y = FloatArray(0)
   private var lastX = 0f
 
-  /** Whole-file source attached in place by [attachSource]; null while streaming through [append]. */
-  private var source: FloatArray? = null
+  /** Window source attached in place by [attachSource]; null while streaming through [append]. */
+  private var source: PcmWindowSource? = null
+
+  // raw samples of the current [frames] request, needed by [compute] in window-source mode
+  private var sourceRaw = FloatArray(0)
+  private var sourceRawStart = 0
 
   /** Samples appended so far. */
   var numSamples = 0
@@ -116,16 +120,19 @@ class MelFrontend(
   }
 
   /**
-   * Whole-file mode: uses [samples] in place as the stream (after the offline pass closes it), computing pre-emphasis
-   * y[n] = x[n] - 0.97 x[n-1] inside [compute] instead of copying it into `y`. The array must stay unchanged while
-   * its frames are computed.
+   * Whole-file mode: reads raw samples from [pcm] per [frames] block (after the offline pass closes the stream),
+   * computing pre-emphasis y[n] = x[n] - 0.97 x[n-1] inside [compute] instead of keeping a pre-emphasized copy.
    */
-  fun attachSource(samples: FloatArray) {
+  fun attachSource(pcm: PcmWindowSource) {
     check(!closed) { "stream closed" }
     check(source == null && numSamples == 0) { "samples or a source already set" }
-    source = samples
-    numSamples = samples.size
+    require(pcm.sampleCount <= Int.MAX_VALUE) { "source too long: ${pcm.sampleCount} samples" }
+    source = pcm
+    numSamples = pcm.sampleCount.toInt()
   }
+
+  /** Convenience for an in-memory array; same semantics as [attachSource] with a [PcmWindowSource]. */
+  fun attachSource(samples: FloatArray) = attachSource(ArrayPcmWindowSource(samples))
 
   /** Marks the end of the stream. */
   fun close() {
@@ -137,6 +144,18 @@ class MelFrontend(
 
   /** Writes log-mel frames [first, first + count) row-major into [out] ([count, 128]) starting at [outOffset]. */
   fun frames(first: Int, count: Int, out: FloatArray, outOffset: Int = 0) {
+    val pcm = source
+    if (pcm != null && count > 0) {
+      // one read per call, covering every window of this block plus the sample before the first one
+      val windowStart = HOP * first - N_FFT / 2
+      val windowEnd = HOP * (first + count - 1) + N_FFT / 2
+      val readStart = maxOf(windowStart - 1, 0)
+      val readEnd = minOf(windowEnd, numSamples)
+      val rawLen = (readEnd - readStart).coerceAtLeast(0)
+      if (sourceRaw.size != rawLen) sourceRaw = FloatArray(rawLen)
+      sourceRawStart = readStart
+      if (rawLen > 0) pcm.read(readStart.toLong(), sourceRaw)
+    }
     for (j in 0 until count) {
       val i = first + j
       val dst = outOffset + j * N_MELS
@@ -156,14 +175,15 @@ class MelFrontend(
 
   private fun compute(i: Int, out: FloatArray, dst: Int) {
     val start = HOP * i - N_FFT / 2
-    val samples = source
-    if (samples != null) {
+    if (source != null) {
+      val raw = sourceRaw
+      val base = sourceRawStart
       for (o in 0 until N_FFT) {
         val n = start + o
         val sample = when {
           n !in 0 until numSamples -> 0f
-          n == 0 -> samples[0]
-          else -> samples[n] - PREEMPHASIS * samples[n - 1]
+          n == 0 -> raw[0]
+          else -> raw[n - base] - PREEMPHASIS * raw[n - 1 - base]
         }
         buf[o] = sample * window[o]
       }
@@ -316,5 +336,17 @@ class MelFrontend(
 
     /** Offset of the last non-zero window sample relative to frame center 160i (hann[398] at 56 + 398 - 256). */
     const val LAST_WEIGHTED_OFFSET = (N_FFT - WIN_LENGTH) / 2 + WIN_LENGTH - 2 - N_FFT / 2
+  }
+}
+
+/** Reads an in-memory PCM array as a [PcmWindowSource] (tests, whole-file convenience). */
+internal class ArrayPcmWindowSource(private val samples: FloatArray) : PcmWindowSource {
+  override val sampleCount: Long = samples.size.toLong()
+
+  override fun read(startSample: Long, dst: FloatArray) {
+    dst.fill(0f)
+    if (startSample >= samples.size) return
+    val start = startSample.toInt()
+    System.arraycopy(samples, start, dst, 0, minOf(dst.size, samples.size - start))
   }
 }

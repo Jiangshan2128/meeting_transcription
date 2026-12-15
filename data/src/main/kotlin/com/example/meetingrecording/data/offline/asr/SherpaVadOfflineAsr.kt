@@ -2,6 +2,7 @@ package com.example.meetingrecording.data.offline.asr
 
 import android.util.Log
 import com.example.meetingrecording.domain.model.AsrDelta
+import com.example.meetingrecording.domain.port.PcmWindowSource
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -27,7 +28,7 @@ class SherpaVadOfflineAsr(
   private val minSegmentSeconds: Float = 0.1f,
 ) {
   fun transcribe(
-    pcm: FloatArray,
+    pcm: PcmWindowSource,
     onProgress: ((Float, String) -> Unit)? = null,
   ): List<AsrDelta> {
     check(isAvailable(offlineDir, vadModelFile)) {
@@ -43,9 +44,10 @@ class SherpaVadOfflineAsr(
       val deltas = ArrayList<AsrDelta>()
       var usableSegments = 0
       var lastProgress = -1f
+      val totalSamples = pcm.sampleCount
 
-      fun reportProgress(processed: Int) {
-        val frac = if (pcm.isEmpty()) 1f else processed.toFloat() / pcm.size
+      fun reportProgress(processed: Long) {
+        val frac = if (totalSamples <= 0L) 1f else processed.toFloat() / totalSamples
         if (frac - lastProgress >= 0.02f) {
           lastProgress = frac
           onProgress?.invoke(0.10f + 0.35f * frac, "Offline ASR 识别中 ${"%.0f".format(frac * 100)}%")
@@ -81,24 +83,20 @@ class SherpaVadOfflineAsr(
         }
       }
 
-      var offset = 0
-      while (offset + windowSize <= pcm.size) {
-        vad.acceptWaveform(pcm.copyOfRange(offset, offset + windowSize))
+      val window = FloatArray(windowSize)
+      var offset = 0L
+      // source.read 会把越界部分补 0，尾窗不足时等价于旧逻辑的补零
+      while (offset < totalSamples) {
+        pcm.read(offset, window)
+        vad.acceptWaveform(window)
         drain()
         offset += windowSize
-        reportProgress(offset)
-      }
-      // 官方 VAD+ASR：尾窗不足时补零再 flush
-      if (offset < pcm.size) {
-        val padded = FloatArray(windowSize)
-        System.arraycopy(pcm, offset, padded, 0, pcm.size - offset)
-        vad.acceptWaveform(padded)
-        drain()
+        reportProgress(minOf(offset, totalSamples))
       }
       vad.flush()
       drain()
-      reportProgress(pcm.size)
-      Log.i(TAG, "VAD+ASR 完成 segments=$usableSegments deltas=${deltas.size} pcm=${pcm.size}")
+      reportProgress(totalSamples)
+      Log.i(TAG, "VAD+ASR 完成 segments=$usableSegments deltas=${deltas.size} samples=$totalSamples")
       if (usableSegments == 0) {
         onProgress?.invoke(0.45f, "VAD 未检测到有效语音")
       } else {

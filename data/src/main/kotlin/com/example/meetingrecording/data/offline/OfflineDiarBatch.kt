@@ -9,11 +9,12 @@ import com.example.meetingrecording.data.diar.nemotron.Step
 import com.example.meetingrecording.data.diar.nemotron.StreamConfig
 import com.example.meetingrecording.data.litert.LiteRtInferenceOwner
 import com.example.meetingrecording.domain.model.SpeakerTurn
+import com.example.meetingrecording.domain.port.PcmWindowSource
 import com.google.ai.edge.litert.Environment
 import java.io.File
 
 /**
- * 离线 Diar 批处理：整段 PCM → SpeakerTurn。
+ * 离线 Diar 批处理：PCM 窗口源 → SpeakerTurn。
  * 优先 [LiteRtGraphs.ENCODER_OFFLINE] + [StreamConfig.OFFLINE] + [Nemotron3Diarizer.runFile]；
  * 若缺 offline 图则回退 low_latency 的 push+finish（与流式引擎解耦，仍不走 SharedFlow）。
  */
@@ -22,20 +23,20 @@ class OfflineDiarBatch(
   private val threshold: Float = 0.5f,
 ) {
   suspend fun diarize(
-    pcm: FloatArray,
+    pcm: PcmWindowSource,
     sampleRate: Int = 16_000,
     onProgress: ((Float, String) -> Unit)? = null,
   ): List<SpeakerTurn> {
+    val durationSec = pcm.sampleCount / sampleRate.toDouble()
     val mode = resolveMode(modelsDir)
     if (mode == null) {
       Log.w(TAG, "离线 Diar 回退假 turns（缺模型） dir=${modelsDir.absolutePath}")
       onProgress?.invoke(0.90f, "Diar 假结果")
-      return fakeTurns(pcm, sampleRate)
+      return fakeTurns(durationSec)
     }
-    val durationSec = pcm.size / sampleRate.toDouble()
     Log.i(
       TAG,
-      "离线 Diar 开始 mode=${mode.name} samples=${pcm.size} (~${"%.1f".format(durationSec)}s) " +
+      "离线 Diar 开始 mode=${mode.name} samples=${pcm.sampleCount} (~${"%.1f".format(durationSec)}s) " +
         "encoder=${mode.encoderFile}",
     )
     onProgress?.invoke(0.48f, "Diar 编译 ${mode.name} 模型…")
@@ -89,7 +90,7 @@ class OfflineDiarBatch(
         val steps = ArrayList<Step>()
         var totalFrames = 0
         if (mode.useRunFile) {
-          onProgress?.invoke(0.62f, "Diar offline runFile（整段，步数少但单步重）…")
+          onProgress?.invoke(0.62f, "Diar offline runFile（按块读，步数少但单步重）…")
           val fileSteps = diarizer.runFile(pcm)
           for ((idx, step) in fileSteps.withIndex()) {
             steps += step
@@ -108,20 +109,23 @@ class OfflineDiarBatch(
         } else {
           onProgress?.invoke(0.60f, "Diar low_latency 批推送（缺 offline 图）…")
           val chunk = sampleRate / 10
-          var offset = 0
+          val totalSamples = pcm.sampleCount
+          var offset = 0L
           var i = 0
-          val total = ((pcm.size + chunk - 1) / chunk).coerceAtLeast(1)
-          while (offset < pcm.size) {
-            val n = minOf(chunk, pcm.size - offset)
-            for (step in diarizer.push(pcm, offset, n)) {
+          val total = ((totalSamples + chunk - 1) / chunk).coerceAtLeast(1L)
+          val buf = FloatArray(chunk)
+          while (offset < totalSamples) {
+            val n = minOf(chunk.toLong(), totalSamples - offset).toInt()
+            pcm.read(offset, buf)
+            for (step in diarizer.push(buf, 0, n)) {
               steps += step
               totalFrames += step.numFrames
             }
             offset += n
             i++
-            if (i % 10 == 0 || i == total) {
-              val frac = i.toFloat() / total
-              onProgress?.invoke(0.60f + 0.28f * frac, "Diar 批推送 ${"%.0f".format(frac * 100)}%")
+            if (i % 10 == 0 || offset >= totalSamples) {
+              val frac = offset.toDouble() / totalSamples.coerceAtLeast(1L)
+              onProgress?.invoke(0.60f + 0.28f * frac.toFloat(), "Diar 批推送 ${"%.0f".format(frac * 100)}%")
             }
           }
           for (step in diarizer.finish()) {
@@ -180,8 +184,7 @@ class OfflineDiarBatch(
     }
   }
 
-  private fun fakeTurns(pcm: FloatArray, sampleRate: Int): List<SpeakerTurn> {
-    val duration = pcm.size / sampleRate.toDouble()
+  private fun fakeTurns(duration: Double): List<SpeakerTurn> {
     if (duration <= 0) return emptyList()
     val turns = ArrayList<SpeakerTurn>()
     var t = 0.0

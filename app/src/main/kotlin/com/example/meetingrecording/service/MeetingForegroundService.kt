@@ -23,6 +23,7 @@ import com.example.meetingrecording.data.offline.DefaultOfflineMeetingPipeline
 import com.example.meetingrecording.data.offline.MeetingOutputConfig
 import com.example.meetingrecording.data.offline.OfflineDiarBatch
 import com.example.meetingrecording.data.offline.WavPcmRecorder
+import com.example.meetingrecording.data.offline.WavPcmWindowSource
 import com.example.meetingrecording.data.store.LocalTranscriptStore
 import com.example.meetingrecording.data.voiceprint.LocalVoiceprintStore
 import com.example.meetingrecording.data.voiceprint.VoiceprintEngineFactory
@@ -102,10 +103,11 @@ class MeetingForegroundService : Service() {
       runCatching {
         val wav = File(File(filesDir, "recordings"), wavName)
         check(wav.isFile) { "录音不存在: ${wav.absolutePath}" }
-        val pcm = WavPcmRecorder.readWavAsFloatPcm(wav)
         val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
           .ensureReady()
-        val turns = OfflineDiarBatch(DiarEngineFactory.resolveNemoDir(bundle)).diarize(pcm)
+        val turns = WavPcmWindowSource(wav).use { source ->
+          OfflineDiarBatch(DiarEngineFactory.resolveNemoDir(bundle)).diarize(source)
+        }
         val ids = turns.map { it.speakerId }.toSortedSet()
         Log.i(
           TAG,
@@ -221,9 +223,8 @@ class MeetingForegroundService : Service() {
           Log.i(TAG, "ASR 与 Diar 均关闭，仅保存录音")
           return@runCatching
         }
+        Log.i(TAG, "wav ready path=${wav.absolutePath} bytes=${wav.length()}")
         _lastEvent.value = TranscriptEvent.ModelProgress(0.02f, "读取录音…")
-        val pcm = WavPcmRecorder.readWavAsFloatPcm(wav)
-        Log.i(TAG, "wav loaded samples=${pcm.size} path=${wav.absolutePath}")
 
         val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
           .ensureReady()
@@ -242,7 +243,7 @@ class MeetingForegroundService : Service() {
         )
         val result = pipeline.transcribe(
           meetingId,
-          pcm,
+          wav,
           onProgress = { fraction, label ->
             _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
           },

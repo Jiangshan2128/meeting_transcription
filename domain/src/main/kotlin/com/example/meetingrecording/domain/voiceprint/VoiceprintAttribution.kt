@@ -1,6 +1,7 @@
 package com.example.meetingrecording.domain.voiceprint
 
 import com.example.meetingrecording.domain.model.SpeakerTurn
+import com.example.meetingrecording.domain.port.PcmWindowSource
 import com.example.meetingrecording.domain.port.VoiceprintEngine
 import com.example.meetingrecording.domain.port.VoiceprintStore
 import kotlin.math.sqrt
@@ -23,7 +24,7 @@ class VoiceprintAttribution(
    * 与登记库做余弦比对；超过 [threshold] 则命中。返回 speakerId → 显示名。
    */
   suspend fun labelTurns(
-    pcm: FloatArray,
+    pcm: PcmWindowSource,
     sampleRate: Int,
     turns: List<SpeakerTurn>,
   ): Map<Int, String> {
@@ -66,7 +67,7 @@ class VoiceprintAttribution(
   }
 
   private fun sliceSpeaker(
-    pcm: FloatArray,
+    pcm: PcmWindowSource,
     sampleRate: Int,
     turns: List<SpeakerTurn>,
     speakerId: Int,
@@ -76,9 +77,12 @@ class VoiceprintAttribution(
       .maxByOrNull { it.endSec - it.startSec }
       ?: return FloatArray(0)
     val dur = minOf(best.endSec - best.startSec, maxSpeechSec.toDouble())
-    val start = (best.startSec * sampleRate).toInt().coerceIn(0, pcm.size)
-    val end = ((best.startSec + dur) * sampleRate).toInt().coerceIn(start, pcm.size)
-    return if (end > start) pcm.copyOfRange(start, end) else FloatArray(0)
+    val start = (best.startSec * sampleRate).toLong().coerceIn(0L, pcm.sampleCount)
+    val end = ((best.startSec + dur) * sampleRate).toLong().coerceIn(start, pcm.sampleCount)
+    if (end <= start) return FloatArray(0)
+    val out = FloatArray((end - start).toInt())
+    pcm.read(start, out)
+    return out
   }
 
   companion object {

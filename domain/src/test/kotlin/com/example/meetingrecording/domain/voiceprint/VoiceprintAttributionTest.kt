@@ -1,6 +1,7 @@
 package com.example.meetingrecording.domain.voiceprint
 
 import com.example.meetingrecording.domain.model.SpeakerTurn
+import com.example.meetingrecording.domain.port.PcmWindowSource
 import com.example.meetingrecording.domain.port.VoiceprintEngine
 import com.example.meetingrecording.domain.port.VoiceprintStore
 import kotlinx.coroutines.runBlocking
@@ -37,7 +38,7 @@ class VoiceprintAttributionTest {
   fun labelTurns_emptyStore_returnsEmpty() {
     val engine = FixedEngine(floatArrayOf(1f, 0f, 0f))
     val attr = VoiceprintAttribution(engine, MapStore())
-    val pcm = FloatArray(16_000)
+    val pcm = source(FloatArray(16_000))
     val turns = listOf(SpeakerTurn(speakerId = 0, startSec = 0.0, endSec = 1.0))
     val result = runBlocking { attr.labelTurns(pcm, 16_000, turns) }
     assertTrue(result.isEmpty())
@@ -51,9 +52,20 @@ class VoiceprintAttributionTest {
     )
     val engine = FixedEngine(floatArrayOf(0.9f, 0.1f, 0f))
     val attr = VoiceprintAttribution(engine, MapStore(enrolled))
-    val pcm = FloatArray(16_000)
+    val pcm = source(FloatArray(16_000))
     val turns = listOf(SpeakerTurn(speakerId = 0, startSec = 0.0, endSec = 1.0))
     val result = runBlocking { attr.labelTurns(pcm, 16_000, turns) }
     assertEquals("张三", result[0])
+  }
+
+  private fun source(samples: FloatArray) = object : PcmWindowSource {
+    override val sampleCount: Long = samples.size.toLong()
+
+    override fun read(startSample: Long, dst: FloatArray) {
+      dst.fill(0f)
+      val start = startSample.toInt()
+      if (start >= samples.size) return
+      System.arraycopy(samples, start, dst, 0, minOf(dst.size, samples.size - start))
+    }
   }
 }

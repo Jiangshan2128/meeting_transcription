@@ -1,6 +1,7 @@
 package com.example.meetingrecording.domain.offline
 
 import com.example.meetingrecording.domain.event.Utterance
+import java.io.File
 
 /** 离线会后转写结果（与流式 Session 解耦）。 */
 data class OfflineMeetingResult(
@@ -13,17 +14,17 @@ data class OfflineMeetingResult(
 )
 
 /**
- * 离线流水线端口：整段 PCM → ASR + Diar + Fusion。
+ * 离线流水线端口：WAV 录音 → ASR + Diar + Fusion。
  * 实现放在 data/offline，勿与流式 MeetingSession 混写。
  */
 interface OfflineMeetingPipeline {
   /**
-   * @param pcm16kMono 16 kHz mono float PCM（与在线同一格式）
+   * @param wav 16 kHz mono 16-bit PCM WAV；实现按窗口读取，不把整段 PCM 读进内存
    * @param onProgress 进度回调 0~1 + 文案，可空
    */
   suspend fun transcribe(
     meetingId: String,
-    pcm16kMono: FloatArray,
+    wav: File,
     onProgress: ((Float, String) -> Unit)? = null,
     runAsr: Boolean = true,
     runDiar: Boolean = true,

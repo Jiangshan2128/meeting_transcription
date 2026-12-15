@@ -1,5 +1,6 @@
 package com.example.meetingrecording.data.diar.nemotron
 
+import com.example.meetingrecording.domain.port.PcmWindowSource
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -232,24 +233,36 @@ class Nemotron3Diarizer(
    * (N/160) is masked and zero, as the processor returns them; graph A over blocks of 104 frames; chunks of
    * [StreamConfig.chunkFrames] encoder frames plus up to [StreamConfig.rightContext] following ones. Returns one
    * [Step] per chunk; their logits concatenated are the N/160 + 1 frames of the file.
+   *
+   * Graph A and graph B are pipelined: graph A blocks feed a sliding embedding window of
+   * chunk + look-ahead + one block rows, and each completed chunk is run through graph B and then dropped from the
+   * window (the look-ahead rows stay for the next step). The speaker cache is the only cross-step state.
    */
-  fun runFile(samples: FloatArray): List<Step> {
+  fun runFile(source: PcmWindowSource): List<Step> {
     check(nextChunk == 0 && !finished) { "runFile needs a fresh diarizer" }
     finished = true
-    // Whole-file source: no pre-emphasized copy, pre-emphasis is applied while each frame is computed.
-    mel.attachSource(samples)
+    // Window source: each mel block reads only the samples it needs; no pre-emphasized copy is kept.
+    mel.attachSource(source)
     mel.close()
-    val valid = samples.size / MelFrontend.HOP
+    val valid = mel.numSamples / MelFrontend.HOP
     val frames = valid + 1
     val numEmbeds = (frames + SUBSAMPLING - 1) / SUBSAMPLING
     val blockEmbeds = FRONTEND_FRAMES / SUBSAMPLING
-    val embeds = FloatArray(numEmbeds * HIDDEN)
-    val embedValid = BooleanArray(numEmbeds) { it * SUBSAMPLING < valid }
+    val windowCap = config.chunkFrames + config.rightContext + blockEmbeds
+    val window = FloatArray(windowCap * HIDDEN)
+    val windowValid = BooleanArray(windowCap)
+    val steps = mutableListOf<Step>()
+    var base = 0
+    var len = 0
+    var produced = 0
+    var block = 0
+    var start = 0
+    var k = 0
     var melMs = 0.0
     var frontendMs = 0.0
-    var b = 0
-    while (b * blockEmbeds < numEmbeds) {
-      val f0 = b * FRONTEND_FRAMES
+
+    fun produceBlock() {
+      val f0 = block * FRONTEND_FRAMES
       val nf = minOf(FRONTEND_FRAMES, frames - f0)
       val ta = System.nanoTime()
       melBuf.fill(0f)
@@ -258,31 +271,51 @@ class Nemotron3Diarizer(
       val tb = System.nanoTime()
       val emb = engine.frontend(melBuf)
       val tc = System.nanoTime()
-      val e0 = b * blockEmbeds
-      val ne = minOf(blockEmbeds, numEmbeds - e0)
-      emb.copyInto(embeds, e0 * HIDDEN, 0, ne * HIDDEN)
+      val ne = minOf(blockEmbeds, numEmbeds - produced)
+      check(len + ne <= windowCap) { "embedding window overflow: ${len + ne} > $windowCap" }
+      emb.copyInto(window, len * HIDDEN, 0, ne * HIDDEN)
+      for (j in 0 until ne) windowValid[len + j] = (produced + j) * SUBSAMPLING < valid
+      len += ne
+      produced += ne
+      block++
       melMs += (tb - ta) / 1e6
       frontendMs += (tc - tb) / 1e6
-      b++
     }
-    val steps = mutableListOf<Step>()
-    var start = 0
-    var k = 0
+
     while (start < numEmbeds) {
       val end = minOf(start + config.chunkFrames, numEmbeds)
       val hi = minOf(end + config.rightContext, numEmbeds)
+      while (produced < hi) produceBlock()
+      val from = start - base
+      val count = hi - start
+      check(from >= 0 && from + count <= len) { "window [$from, ${from + count}) outside len $len" }
+      val stepMelMs = melMs
+      val stepFrontendMs = frontendMs
+      melMs = 0.0
+      frontendMs = 0.0
       val t0 = System.nanoTime()
-      val step =
-        encode(k, start * SUBSAMPLING, minOf(frames - start * SUBSAMPLING, (hi - start) * SUBSAMPLING), hi - end,
-          embeds, start, hi - start, end - start, start, embedValid, t0, t0, t0)
-      // the file-level mel / graph-A time goes to the first step
-      steps += if (k == 0) step.withFrontTime(melMs, frontendMs) else step
+      val step = encode(k, start * SUBSAMPLING,
+        minOf(frames - start * SUBSAMPLING, (hi - start) * SUBSAMPLING), hi - end,
+        window, from, count, end - start, start, windowValid, t0, t0, t0)
+      steps += step.withFrontTime(stepMelMs, stepFrontendMs)
+      // drop this step's chunk; the look-ahead rows become the head of the next step's window
+      val drop = end - start
+      val remaining = len - drop
+      if (remaining > 0) {
+        window.copyInto(window, 0, drop * HIDDEN, (drop + remaining) * HIDDEN)
+        windowValid.copyInto(windowValid, 0, drop, drop + remaining)
+      }
+      base = end
+      len = remaining
       start = end
       k++
     }
     nextChunk = k
     return steps
   }
+
+  /** Convenience overload for an in-memory PCM array. */
+  fun runFile(samples: FloatArray): List<Step> = runFile(ArrayPcmWindowSource(samples))
 
   private fun Step.withFrontTime(mel: Double, frontend: Double) =
     Step(index, firstFrame, melFrames, lookahead, length, pre, post, logits, numFrames, mel, frontend, encoderMs,

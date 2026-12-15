@@ -31,97 +31,99 @@ class DefaultOfflineMeetingPipeline(
 
   override suspend fun transcribe(
     meetingId: String,
-    pcm16kMono: FloatArray,
+    wav: File,
     onProgress: ((Float, String) -> Unit)?,
     runAsr: Boolean,
     runDiar: Boolean,
   ): OfflineMeetingResult {
-    val durationSec = pcm16kMono.size / sampleRate.toDouble()
-    Log.i(
-      TAG,
-      "离线流水线开始 meeting=$meetingId duration=${"%.1f".format(durationSec)}s " +
-        "asr=$runAsr diar=$runDiar",
-    )
-    onProgress?.invoke(0.02f, "开始处理…")
+    return WavPcmWindowSource(wav).use { pcm ->
+      val durationSec = pcm.sampleCount / sampleRate.toDouble()
+      Log.i(
+        TAG,
+        "离线流水线开始 meeting=$meetingId samples=${pcm.sampleCount} duration=${"%.1f".format(durationSec)}s " +
+          "wav=${wav.absolutePath} asr=$runAsr diar=$runDiar",
+      )
+      onProgress?.invoke(0.02f, "开始处理…")
 
-    val deltas = if (runAsr) {
-      val asr = OfflineAsrBatch(xasrOfflineDir, vadModelFile)
-      asr.transcribe(pcm16kMono, sampleRate) { f, msg ->
-        onProgress?.invoke(f.coerceIn(0f, 0.45f), msg)
+      val deltas = if (runAsr) {
+        val asr = OfflineAsrBatch(xasrOfflineDir, vadModelFile)
+        asr.transcribe(pcm, sampleRate) { f, msg ->
+          onProgress?.invoke(f.coerceIn(0f, 0.45f), msg)
+        }
+      } else {
+        onProgress?.invoke(0.45f, "已跳过 ASR")
+        emptyList()
       }
-    } else {
-      onProgress?.invoke(0.45f, "已跳过 ASR")
-      emptyList()
-    }
-    val saveAsr = onAsrResult
-    if (runAsr && saveAsr != null) {
-      runCatching { saveAsr.invoke(meetingId, deltas) }
-        .onFailure { Log.e(TAG, "保存 ASR 文本失败", it) }
-    }
+      val saveAsr = onAsrResult
+      if (runAsr && saveAsr != null) {
+        runCatching { saveAsr.invoke(meetingId, deltas) }
+          .onFailure { Log.e(TAG, "保存 ASR 文本失败", it) }
+      }
 
-    val turns = if (runDiar) {
-      val diar = OfflineDiarBatch(nemoDir)
-      diar.diarize(pcm16kMono, sampleRate) { f, msg ->
-        onProgress?.invoke(f.coerceIn(0.45f, 0.90f), msg)
+      val turns = if (runDiar) {
+        val diar = OfflineDiarBatch(nemoDir)
+        diar.diarize(pcm, sampleRate) { f, msg ->
+          onProgress?.invoke(f.coerceIn(0.45f, 0.90f), msg)
+        }
+      } else {
+        onProgress?.invoke(0.90f, "已跳过说话人分离")
+        emptyList()
       }
-    } else {
-      onProgress?.invoke(0.90f, "已跳过说话人分离")
-      emptyList()
-    }
 
-    onProgress?.invoke(0.92f, "融合说话人…")
-    val roster = SpeakerRoster()
-    if (runDiar) {
-      voiceprintAttribution?.let { vp ->
-        onProgress?.invoke(0.915f, "识别说话人声纹…")
-        runCatching { vp.labelTurns(pcm16kMono, sampleRate, turns) }
-          .onSuccess { labels -> for ((id, name) in labels) roster.rename(id, name) }
-          .onFailure { Log.w(TAG, "声纹标注失败，保持匿名: ${it.message}") }
+      onProgress?.invoke(0.92f, "融合说话人…")
+      val roster = SpeakerRoster()
+      if (runDiar) {
+        voiceprintAttribution?.let { vp ->
+          onProgress?.invoke(0.915f, "识别说话人声纹…")
+          runCatching { vp.labelTurns(pcm, sampleRate, turns) }
+            .onSuccess { labels -> for ((id, name) in labels) roster.rename(id, name) }
+            .onFailure { Log.w(TAG, "声纹标注失败，保持匿名: ${it.message}") }
+        }
       }
-    }
-    val (utterances, plain) = if (runAsr) {
-      val fusion = SpeakerAttribution(roster, speakerDelaySec = 0.0)
-      fusion.onAudioSec(durationSec)
-      fusion.onTurns(turns)
-      for (delta in deltas) {
-        if (delta.text.isNotBlank()) fusion.onAsrDelta(delta)
+      val (utterances, plain) = if (runAsr) {
+        val fusion = SpeakerAttribution(roster, speakerDelaySec = 0.0)
+        fusion.onAudioSec(durationSec)
+        fusion.onTurns(turns)
+        for (delta in deltas) {
+          if (delta.text.isNotBlank()) fusion.onAsrDelta(delta)
+        }
+        val (labeled, _) = fusion.snapshot()
+        labeled to fusion.renderPlainText(labeled)
+      } else if (runDiar) {
+        val labeled = turns.mapIndexed { index, turn ->
+          Utterance(
+            index = index,
+            text = String.format(Locale.US, "%.2f–%.2f s", turn.startSec, turn.endSec),
+            startSec = turn.startSec,
+            endSec = turn.endSec,
+            speakerId = turn.speakerId,
+            displayName = roster.displayName(turn.speakerId),
+          )
+        }
+        val text = labeled.joinToString("\n") { "[${it.displayName}] ${it.text}" }
+        labeled to text
+      } else {
+        emptyList<Utterance>() to ""
       }
-      val (labeled, _) = fusion.snapshot()
-      labeled to fusion.renderPlainText(labeled)
-    } else if (runDiar) {
-      val labeled = turns.mapIndexed { index, turn ->
-        Utterance(
-          index = index,
-          text = String.format(Locale.US, "%.2f–%.2f s", turn.startSec, turn.endSec),
-          startSec = turn.startSec,
-          endSec = turn.endSec,
-          speakerId = turn.speakerId,
-          displayName = roster.displayName(turn.speakerId),
-        )
+      val path = if (plain.isNotBlank()) {
+        runCatching { store.save(meetingId, plain) }.getOrNull()
+      } else {
+        null
       }
-      val text = labeled.joinToString("\n") { "[${it.displayName}] ${it.text}" }
-      labeled to text
-    } else {
-      emptyList<Utterance>() to ""
+      onProgress?.invoke(1f, "完成")
+      Log.i(
+        TAG,
+        "离线流水线完成 utt=${utterances.size} turns=${turns.size} path=$path",
+      )
+      OfflineMeetingResult(
+        meetingId = meetingId,
+        utterances = utterances,
+        plainText = plain,
+        transcriptPath = path,
+        audioPath = null,
+        durationSec = durationSec,
+      )
     }
-    val path = if (plain.isNotBlank()) {
-      runCatching { store.save(meetingId, plain) }.getOrNull()
-    } else {
-      null
-    }
-    onProgress?.invoke(1f, "完成")
-    Log.i(
-      TAG,
-      "离线流水线完成 utt=${utterances.size} turns=${turns.size} path=$path",
-    )
-    return OfflineMeetingResult(
-      meetingId = meetingId,
-      utterances = utterances,
-      plainText = plain,
-      transcriptPath = path,
-      audioPath = null,
-      durationSec = durationSec,
-    )
   }
 
   companion object {

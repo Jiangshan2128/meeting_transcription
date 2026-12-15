@@ -3,6 +3,7 @@ package com.example.meetingrecording.data.offline
 import android.util.Log
 import com.example.meetingrecording.data.offline.asr.SherpaVadOfflineAsr
 import com.example.meetingrecording.domain.model.AsrDelta
+import com.example.meetingrecording.domain.port.PcmWindowSource
 import java.io.File
 
 /**
@@ -14,7 +15,7 @@ class OfflineAsrBatch(
   private val vadModelFile: File,
 ) {
   suspend fun transcribe(
-    pcm: FloatArray,
+    pcm: PcmWindowSource,
     sampleRate: Int = 16_000,
     onProgress: ((Float, String) -> Unit)? = null,
   ): List<AsrDelta> {
@@ -25,11 +26,11 @@ class OfflineAsrBatch(
           "vad=${vadModelFile.absolutePath}",
       )
       onProgress?.invoke(0.45f, "ASR 假结果（缺 xasr-offline / silero-vad）")
-      return fakeDeltas(pcm, sampleRate)
+      return fakeDeltas(pcm.sampleCount, sampleRate)
     }
     Log.i(
       TAG,
-      "离线 ASR 使用 VAD+OfflineRecognizer samples=${pcm.size} " +
+      "离线 ASR 使用 VAD+OfflineRecognizer samples=${pcm.sampleCount} " +
         "offline=${offlineDir.absolutePath}",
     )
     // sherpa Offline/VAD 非协程安全；整段在调用线程同步执行（Service 已在 Default 调度）
@@ -40,8 +41,8 @@ class OfflineAsrBatch(
     ).transcribe(pcm, onProgress)
   }
 
-  private fun fakeDeltas(pcm: FloatArray, sampleRate: Int): List<AsrDelta> {
-    val duration = pcm.size / sampleRate.toDouble()
+  private fun fakeDeltas(sampleCount: Long, sampleRate: Int): List<AsrDelta> {
+    val duration = sampleCount / sampleRate.toDouble()
     if (duration < 0.5) {
       return listOf(
         AsrDelta(
