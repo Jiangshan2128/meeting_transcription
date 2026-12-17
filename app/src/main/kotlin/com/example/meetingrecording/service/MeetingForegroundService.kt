@@ -177,7 +177,8 @@ class MeetingForegroundService : Service() {
     }
     val runAsr = intent?.getBooleanExtra(EXTRA_RUN_ASR, true) ?: true
     val runDiar = intent?.getBooleanExtra(EXTRA_RUN_DIAR, true) ?: true
-    Log.i(TAG, "stop requested → process offline asr=$runAsr diar=$runDiar")
+    val runVoiceprint = intent?.getBooleanExtra(EXTRA_RUN_VOICEPRINT, true) ?: true
+    Log.i(TAG, "stop requested → process offline asr=$runAsr diar=$runDiar voiceprint=$runVoiceprint")
     ensureChannel()
     runCatching {
       ServiceCompat.startForeground(
@@ -228,7 +229,8 @@ class MeetingForegroundService : Service() {
 
         val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
           .ensureReady()
-        val voiceprintAttribution = buildVoiceprintAttribution(bundle)
+        val voiceprintAttribution =
+          if (runDiar && runVoiceprint) buildVoiceprintAttribution(bundle) else null
         val meetingId = UUID.randomUUID().toString()
         val pipeline = DefaultOfflineMeetingPipeline(
           xasrOfflineDir = AsrEngineFactory.resolveXasrOfflineDir(bundle),
@@ -249,6 +251,7 @@ class MeetingForegroundService : Service() {
           },
           runAsr = runAsr,
           runDiar = runDiar,
+          runVoiceprint = runVoiceprint,
         )
         _lastEvent.value = TranscriptEvent.Complete(
           utterances = result.utterances,
@@ -329,6 +332,7 @@ class MeetingForegroundService : Service() {
     const val EXTRA_WAV_NAME = "wav_name"
     const val EXTRA_RUN_ASR = "run_asr"
     const val EXTRA_RUN_DIAR = "run_diar"
+    const val EXTRA_RUN_VOICEPRINT = "run_voiceprint"
     private const val CHANNEL_ID = "meeting_recording"
     private const val NOTIFICATION_ID = 42
 
@@ -354,13 +358,19 @@ class MeetingForegroundService : Service() {
       )
     }
 
-    fun stop(context: Context, runAsr: Boolean = true, runDiar: Boolean = true) {
+    fun stop(
+      context: Context,
+      runAsr: Boolean = true,
+      runDiar: Boolean = true,
+      runVoiceprint: Boolean = true,
+    ) {
       ContextCompatStartForeground(
         context,
         Intent(context, MeetingForegroundService::class.java)
           .setAction(ACTION_STOP)
           .putExtra(EXTRA_RUN_ASR, runAsr)
-          .putExtra(EXTRA_RUN_DIAR, runDiar),
+          .putExtra(EXTRA_RUN_DIAR, runDiar)
+          .putExtra(EXTRA_RUN_VOICEPRINT, runVoiceprint),
       )
     }
 

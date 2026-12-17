@@ -28,5 +28,6 @@ interface OfflineMeetingPipeline {
     onProgress: ((Float, String) -> Unit)? = null,
     runAsr: Boolean = true,
     runDiar: Boolean = true,
+    runVoiceprint: Boolean = true,
   ): OfflineMeetingResult
 }

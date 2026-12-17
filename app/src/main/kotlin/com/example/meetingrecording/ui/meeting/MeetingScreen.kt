@@ -98,6 +98,7 @@ fun MeetingRoute(
     onRename = viewModel::renameSpeaker,
     onRunAsrChange = viewModel::setRunAsr,
     onRunDiarChange = viewModel::setRunDiar,
+    onRunVoiceprintChange = viewModel::setRunVoiceprint,
     onRetryModels = viewModel::retryPrepareModels,
     onRecordVoiceprint = { name ->
       val granted = ContextCompat.checkSelfPermission(
@@ -125,6 +126,7 @@ fun MeetingScreen(
   onRename: (Int, String) -> Unit,
   onRunAsrChange: (Boolean) -> Unit,
   onRunDiarChange: (Boolean) -> Unit,
+  onRunVoiceprintChange: (Boolean) -> Unit,
   onRetryModels: () -> Unit = {},
   onRecordVoiceprint: (String) -> Unit = {},
   voiceprint: VoiceprintUiState = VoiceprintUiState(),
@@ -202,6 +204,12 @@ fun MeetingScreen(
         checked = state.runDiar,
         enabled = state.phase != MeetingPhase.Processing,
         onCheckedChange = onRunDiarChange,
+      )
+      PipelineToggle(
+        label = "Turn on/off Voiceprint",
+        checked = state.runVoiceprint,
+        enabled = state.phase != MeetingPhase.Processing && state.runDiar,
+        onCheckedChange = onRunVoiceprintChange,
       )
       if (state.phase == MeetingPhase.Processing) {
         LinearProgressIndicator(

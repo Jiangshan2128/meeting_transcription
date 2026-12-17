@@ -35,13 +35,14 @@ class DefaultOfflineMeetingPipeline(
     onProgress: ((Float, String) -> Unit)?,
     runAsr: Boolean,
     runDiar: Boolean,
+    runVoiceprint: Boolean,
   ): OfflineMeetingResult {
     return WavPcmWindowSource(wav).use { pcm ->
       val durationSec = pcm.sampleCount / sampleRate.toDouble()
       Log.i(
         TAG,
         "离线流水线开始 meeting=$meetingId samples=${pcm.sampleCount} duration=${"%.1f".format(durationSec)}s " +
-          "wav=${wav.absolutePath} asr=$runAsr diar=$runDiar",
+          "wav=${wav.absolutePath} asr=$runAsr diar=$runDiar voiceprint=$runVoiceprint",
       )
       onProgress?.invoke(0.02f, "开始处理…")
 
@@ -72,7 +73,7 @@ class DefaultOfflineMeetingPipeline(
 
       onProgress?.invoke(0.92f, "融合说话人…")
       val roster = SpeakerRoster()
-      if (runDiar) {
+      if (runDiar && runVoiceprint) {
         voiceprintAttribution?.let { vp ->
           onProgress?.invoke(0.915f, "识别说话人声纹…")
           runCatching { vp.labelTurns(pcm, sampleRate, turns) }
