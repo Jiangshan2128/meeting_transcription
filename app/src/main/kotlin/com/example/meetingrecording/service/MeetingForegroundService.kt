@@ -8,8 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,6 +72,7 @@ class MeetingForegroundService : Service() {
     when (intent?.action) {
       ACTION_START -> startMeeting()
       ACTION_STOP -> stopMeeting(intent)
+      ACTION_PROCESS_FILE -> processFile(intent)
       ACTION_RENAME -> Log.i(TAG, "rename ignored in offline FGS（由 UI 本地处理）")
       ACTION_DIAG_DIAR -> {
         val name = intent.getStringExtra(EXTRA_WAV_NAME).orEmpty()
@@ -225,41 +229,13 @@ class MeetingForegroundService : Service() {
           return@runCatching
         }
         Log.i(TAG, "wav ready path=${wav.absolutePath} bytes=${wav.length()}")
-        _lastEvent.value = TranscriptEvent.ModelProgress(0.02f, "读取录音…")
-
-        val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
-          .ensureReady()
-        val voiceprintAttribution =
-          if (runDiar && runVoiceprint) buildVoiceprintAttribution(bundle) else null
-        val meetingId = UUID.randomUUID().toString()
-        val pipeline = DefaultOfflineMeetingPipeline(
-          xasrOfflineDir = AsrEngineFactory.resolveXasrOfflineDir(bundle),
-          vadModelFile = AsrEngineFactory.resolveVadModelFile(bundle),
-          nemoDir = DiarEngineFactory.resolveNemoDir(bundle),
-          store = LocalTranscriptStore(this@MeetingForegroundService),
-          voiceprintAttribution = voiceprintAttribution,
-          onAsrResult = { id, deltas ->
-            val path = exporter.write(id, deltas)
-            Log.i(TAG, "ASR 文本已写入 $path")
-          },
-        )
-        val result = pipeline.transcribe(
-          meetingId,
-          wav,
-          onProgress = { fraction, label ->
-            _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
-          },
+        processWav(
+          wav = wav,
           runAsr = runAsr,
           runDiar = runDiar,
           runVoiceprint = runVoiceprint,
-        )
-        _lastEvent.value = TranscriptEvent.Complete(
-          utterances = result.utterances,
-          speakerCount = result.utterances.mapNotNull { it.speakerId }.toSet().size,
-          transcriptPath = result.transcriptPath,
           audioExportPath = exportedWav,
         )
-        Log.i(TAG, "offline complete utt=${result.utterances.size}")
       }.onFailure {
         Log.e(TAG, "offline process failed", it)
         _lastEvent.value = TranscriptEvent.Failed(it.message ?: "转写失败")
@@ -268,6 +244,142 @@ class MeetingForegroundService : Service() {
       setPhase(MeetingPhase.Idle)
       stopSelfSafely()
     }
+  }
+
+  /** 选择本地音频文件：复制到 cache 后走与录音相同的离线流水线。 */
+  private fun processFile(intent: Intent?) {
+    if (_phase.value != MeetingPhase.Idle) {
+      Log.i(TAG, "process file ignored: phase=${_phase.value}")
+      return
+    }
+    val audioUri = intent?.getStringExtra(EXTRA_AUDIO_URI)
+    val runAsr = intent?.getBooleanExtra(EXTRA_RUN_ASR, true) ?: true
+    val runDiar = intent?.getBooleanExtra(EXTRA_RUN_DIAR, true) ?: true
+    val runVoiceprint = intent?.getBooleanExtra(EXTRA_RUN_VOICEPRINT, true) ?: true
+    ensureChannel()
+    startFileProcessingForeground("正在处理测试文件…")
+    setPhase(MeetingPhase.Processing)
+    _lastEvent.value = TranscriptEvent.Status("正在读取测试文件…")
+    stopRequested.set(false)
+
+    stopJob = scope.launch {
+      var imported: File? = null
+      try {
+        runCatching {
+          check(!audioUri.isNullOrBlank()) { "未选择音频文件" }
+          check(runAsr || runDiar) { "请至少开启 ASR 或 Diar" }
+          val (file, displayName) = copySelectedAudio(Uri.parse(audioUri))
+          imported = file
+          _lastEvent.value = TranscriptEvent.Status("测试文件：$displayName")
+          Log.i(
+            TAG,
+            "test file imported name=$displayName bytes=${file.length()} " +
+              "asr=$runAsr diar=$runDiar voiceprint=$runVoiceprint",
+          )
+          processWav(
+            wav = file,
+            runAsr = runAsr,
+            runDiar = runDiar,
+            runVoiceprint = runVoiceprint,
+            audioExportPath = null,
+          )
+        }.onFailure {
+          Log.e(TAG, "process test file failed", it)
+          _lastEvent.value = TranscriptEvent.Failed(it.message ?: "测试文件处理失败")
+        }
+      } finally {
+        imported?.delete()
+      }
+      setPhase(MeetingPhase.Idle)
+      stopSelfSafely()
+    }
+  }
+
+  /** 把选中的 content URI 按流复制到 app cache，不把整段音频读进内存。 */
+  private suspend fun copySelectedAudio(uri: Uri): Pair<File, String> = withContext(Dispatchers.IO) {
+    val displayName = queryDisplayName(uri) ?: uri.lastPathSegment ?: "音频文件"
+    val dir = File(cacheDir, "imports").apply { mkdirs() }
+    val file = File(dir, "import-${UUID.randomUUID()}.wav")
+    try {
+      val input = contentResolver.openInputStream(uri) ?: error("无法读取所选音频文件")
+      input.use { source ->
+        file.outputStream().use { sink -> source.copyTo(sink) }
+      }
+      check(file.length() > 0L) { "所选音频文件为空" }
+    } catch (t: Throwable) {
+      file.delete()
+      throw t
+    }
+    file to displayName
+  }
+
+  private fun queryDisplayName(uri: Uri): String? = runCatching {
+    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+      val index = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+      if (index >= 0 && c.moveToFirst()) c.getString(index) else null
+    }
+  }.getOrNull()?.takeIf { it.isNotBlank() }
+
+  private fun startFileProcessingForeground(content: String) {
+    runCatching {
+      ServiceCompat.startForeground(
+        this,
+        NOTIFICATION_ID,
+        buildNotification(content),
+        if (Build.VERSION.SDK_INT >= 34) {
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else {
+          0
+        },
+      )
+    }.onFailure {
+      Log.e(TAG, "start foreground for file processing failed", it)
+    }
+  }
+
+  /** 录音与本地测试文件共用的离线流水线。 */
+  private suspend fun processWav(
+    wav: File,
+    runAsr: Boolean,
+    runDiar: Boolean,
+    runVoiceprint: Boolean,
+    audioExportPath: String?,
+  ) {
+    _lastEvent.value = TranscriptEvent.ModelProgress(0.02f, "读取音频…")
+    val outputDir = MeetingOutputConfig.load(this).asrOutputDir
+    val exporter = AsrResultFileWriter(this, outputDir)
+    val bundle = LocalModelProvider(this, allowMissingForDev = false).ensureReady()
+    val voiceprintAttribution =
+      if (runDiar && runVoiceprint) buildVoiceprintAttribution(bundle) else null
+    val meetingId = UUID.randomUUID().toString()
+    val pipeline = DefaultOfflineMeetingPipeline(
+      xasrOfflineDir = AsrEngineFactory.resolveXasrOfflineDir(bundle),
+      vadModelFile = AsrEngineFactory.resolveVadModelFile(bundle),
+      nemoDir = DiarEngineFactory.resolveNemoDir(bundle),
+      store = LocalTranscriptStore(this),
+      voiceprintAttribution = voiceprintAttribution,
+      onAsrResult = { id, deltas ->
+        val path = exporter.write(id, deltas)
+        Log.i(TAG, "ASR 文本已写入 $path")
+      },
+    )
+    val result = pipeline.transcribe(
+      meetingId = meetingId,
+      wav = wav,
+      onProgress = { fraction, label ->
+        _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
+      },
+      runAsr = runAsr,
+      runDiar = runDiar,
+      runVoiceprint = runVoiceprint,
+    )
+    _lastEvent.value = TranscriptEvent.Complete(
+      utterances = result.utterances,
+      speakerCount = result.utterances.mapNotNull { it.speakerId }.toSet().size,
+      transcriptPath = result.transcriptPath,
+      audioExportPath = audioExportPath,
+    )
+    Log.i(TAG, "offline complete utt=${result.utterances.size} audioExport=$audioExportPath")
   }
 
   /** 有已登记声纹时才构建标注器，否则返回 null（保持匿名说话人）。 */
@@ -325,11 +437,13 @@ class MeetingForegroundService : Service() {
     private const val TAG = "MeetingFgs"
     const val ACTION_START = "com.example.meetingrecording.action.START"
     const val ACTION_STOP = "com.example.meetingrecording.action.STOP"
+    const val ACTION_PROCESS_FILE = "com.example.meetingrecording.action.PROCESS_FILE"
     const val ACTION_RENAME = "com.example.meetingrecording.action.RENAME"
     const val ACTION_DIAG_DIAR = "com.example.meetingrecording.action.DIAG_DIAR"
     const val EXTRA_SPEAKER_ID = "speaker_id"
     const val EXTRA_SPEAKER_NAME = "speaker_name"
     const val EXTRA_WAV_NAME = "wav_name"
+    const val EXTRA_AUDIO_URI = "audio_uri"
     const val EXTRA_RUN_ASR = "run_asr"
     const val EXTRA_RUN_DIAR = "run_diar"
     const val EXTRA_RUN_VOICEPRINT = "run_voiceprint"
@@ -368,6 +482,24 @@ class MeetingForegroundService : Service() {
         context,
         Intent(context, MeetingForegroundService::class.java)
           .setAction(ACTION_STOP)
+          .putExtra(EXTRA_RUN_ASR, runAsr)
+          .putExtra(EXTRA_RUN_DIAR, runDiar)
+          .putExtra(EXTRA_RUN_VOICEPRINT, runVoiceprint),
+      )
+    }
+
+    fun processAudioFile(
+      context: Context,
+      audioUri: String,
+      runAsr: Boolean = true,
+      runDiar: Boolean = true,
+      runVoiceprint: Boolean = true,
+    ) {
+      ContextCompatStartForeground(
+        context,
+        Intent(context, MeetingForegroundService::class.java)
+          .setAction(ACTION_PROCESS_FILE)
+          .putExtra(EXTRA_AUDIO_URI, audioUri)
           .putExtra(EXTRA_RUN_ASR, runAsr)
           .putExtra(EXTRA_RUN_DIAR, runDiar)
           .putExtra(EXTRA_RUN_VOICEPRINT, runVoiceprint),

@@ -79,6 +79,13 @@ fun MeetingRoute(
       viewModel.recordVoiceprint(name)
     }
   }
+  val audioFilePicker = rememberLauncherForActivityResult(
+    ActivityResultContracts.OpenDocument(),
+  ) { uri ->
+    if (uri != null) {
+      viewModel.processAudioFile(uri)
+    }
+  }
 
   MeetingScreen(
     state = state,
@@ -95,6 +102,7 @@ fun MeetingRoute(
       }
     },
     onStop = viewModel::stopMeeting,
+    onPickFile = { audioFilePicker.launch(arrayOf("audio/*")) },
     onRename = viewModel::renameSpeaker,
     onRunAsrChange = viewModel::setRunAsr,
     onRunDiarChange = viewModel::setRunDiar,
@@ -127,6 +135,7 @@ fun MeetingScreen(
   onRunAsrChange: (Boolean) -> Unit,
   onRunDiarChange: (Boolean) -> Unit,
   onRunVoiceprintChange: (Boolean) -> Unit,
+  onPickFile: () -> Unit,
   onRetryModels: () -> Unit = {},
   onRecordVoiceprint: (String) -> Unit = {},
   voiceprint: VoiceprintUiState = VoiceprintUiState(),
@@ -160,7 +169,7 @@ fun MeetingScreen(
         text = when (state.modelState) {
           ModelReadyState.Checking, ModelReadyState.Preparing ->
             "模型准备中（网络下载到本机 filesDir）…"
-          ModelReadyState.Ready -> "模式：离线（开始=录音，结束=转写）"
+          ModelReadyState.Ready -> "模式：离线（可录音或选择 WAV 文件测试）"
           ModelReadyState.Failed -> "模型：失败 ${state.modelError.orEmpty()}"
         },
         style = MaterialTheme.typography.bodyMedium,
@@ -237,8 +246,20 @@ fun MeetingScreen(
               onClick = onStart,
               enabled = state.modelState == ModelReadyState.Ready,
             ) { Text("开始会议") }
+            Button(
+              onClick = onPickFile,
+              enabled = state.modelState == ModelReadyState.Ready &&
+                (state.runAsr || state.runDiar) &&
+                !voiceprint.recording,
+            ) { Text("选择音频文件") }
           }
         }
+      }
+      if (state.phase == MeetingPhase.Idle && state.modelState == ModelReadyState.Ready) {
+        Text(
+          text = "测试文件需为 16 kHz 单声道 16-bit PCM WAV",
+          style = MaterialTheme.typography.bodySmall,
+        )
       }
 
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

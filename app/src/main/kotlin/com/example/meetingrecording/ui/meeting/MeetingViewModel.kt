@@ -1,6 +1,7 @@
 package com.example.meetingrecording.ui.meeting
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.meetingrecording.data.model.LocalModelProvider
@@ -167,7 +168,9 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
             _audioExport.value = event.audioExportPath
             _progress.value = 1f
             _status.value = when {
-              event.utterances.isEmpty() && event.transcriptPath == null -> "录音已保存"
+              event.utterances.isEmpty() && event.transcriptPath == null && event.audioExportPath != null ->
+                "录音已保存"
+              event.utterances.isEmpty() && event.transcriptPath == null -> "处理完成（无结果）"
               else -> "处理完成" + (event.transcriptPath?.let { " · 已保存" } ?: "")
             }
           }
@@ -229,6 +232,27 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
   fun stopMeeting() {
     _status.value = "正在结束并处理…"
     MeetingForegroundService.stop(getApplication(), _runAsr.value, _runDiar.value, _runVoiceprint.value)
+  }
+
+  /** 选择本地音频文件进行离线测试，与录音走同一条 ASR/Diar/Voiceprint/Fusion 流水线。 */
+  fun processAudioFile(uri: Uri) {
+    if (MeetingForegroundService.phase.value != MeetingPhase.Idle) return
+    if (!_runAsr.value && !_runDiar.value) {
+      _status.value = "请至少开启 ASR 或 Diar"
+      return
+    }
+    _path.value = null
+    _audioExport.value = null
+    _utterances.value = emptyList()
+    _progress.value = 0f
+    _status.value = "准备处理测试文件…"
+    MeetingForegroundService.processAudioFile(
+      context = getApplication(),
+      audioUri = uri.toString(),
+      runAsr = _runAsr.value,
+      runDiar = _runDiar.value,
+      runVoiceprint = _runVoiceprint.value,
+    )
   }
 
   fun setRunAsr(enabled: Boolean) {
