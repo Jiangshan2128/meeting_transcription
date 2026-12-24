@@ -5,8 +5,9 @@
 ## 模块
 
 - `:app` — Compose UI、`microphone` ForegroundService
-- `:domain` — 端口、`MeetingSession`、`SpeakerAttribution`
-- `:data` — 录音、`ModelRepository`、`SherpaXAsrEngine`、`LiteRtNemotronDiarEngine`、假引擎回退
+- `:domain` — 能力接口（`asr` / `diar` / `audio` / `voiceprint` / `offline`）、领域模型、`MeetingSession`、`SpeakerAttribution`
+- `:data` — 能力实现与工厂：同一能力包内放流式/离线实现及假引擎回退；录音、`ModelRepository`
+- 能力包按功能划分：`asr`、`diar`、`voiceprint`、`audio` 的接口与实现在同名 Kotlin 包内（接口位于 `:domain`，实现在 `:data`）；离线流水线通过构造函数注入 `OfflineAsrEngine` / `OfflineDiarizationEngine`，不感知模型目录和具体实现。
 
 ## 当前状态
 

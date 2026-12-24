@@ -17,21 +17,20 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.example.meetingrecording.MainActivity
 import com.example.meetingrecording.R
-import com.example.meetingrecording.data.asr.AsrEngineFactory
-import com.example.meetingrecording.data.diar.DiarEngineFactory
+import com.example.meetingrecording.asr.AsrEngineFactory
+import com.example.meetingrecording.audio.WavPcmRecorder
+import com.example.meetingrecording.audio.WavPcmWindowSource
+import com.example.meetingrecording.diar.DiarEngineFactory
 import com.example.meetingrecording.data.model.LocalModelProvider
 import com.example.meetingrecording.data.offline.AsrResultFileWriter
-import com.example.meetingrecording.data.offline.DefaultOfflineMeetingPipeline
 import com.example.meetingrecording.data.offline.MeetingOutputConfig
-import com.example.meetingrecording.data.offline.OfflineDiarBatch
-import com.example.meetingrecording.data.offline.WavPcmRecorder
-import com.example.meetingrecording.data.offline.WavPcmWindowSource
 import com.example.meetingrecording.data.store.LocalTranscriptStore
-import com.example.meetingrecording.data.voiceprint.LocalVoiceprintStore
-import com.example.meetingrecording.data.voiceprint.VoiceprintEngineFactory
 import com.example.meetingrecording.domain.event.TranscriptEvent
 import com.example.meetingrecording.domain.port.ModelBundlePaths
-import com.example.meetingrecording.domain.voiceprint.VoiceprintAttribution
+import com.example.meetingrecording.offline.DefaultOfflineMeetingPipeline
+import com.example.meetingrecording.voiceprint.LocalVoiceprintStore
+import com.example.meetingrecording.voiceprint.VoiceprintAttribution
+import com.example.meetingrecording.voiceprint.VoiceprintEngineFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -109,8 +108,11 @@ class MeetingForegroundService : Service() {
         check(wav.isFile) { "录音不存在: ${wav.absolutePath}" }
         val bundle = LocalModelProvider(this@MeetingForegroundService, allowMissingForDev = false)
           .ensureReady()
-        val turns = WavPcmWindowSource(wav).use { source ->
-          OfflineDiarBatch(DiarEngineFactory.resolveNemoDir(bundle)).diarize(source)
+        val diar = DiarEngineFactory.createOffline(bundle)
+        val turns = try {
+          WavPcmWindowSource(wav).use { source -> diar.diarize(source) }
+        } finally {
+          runCatching { diar.close() }
         }
         val ids = turns.map { it.speakerId }.toSortedSet()
         Log.i(
@@ -352,34 +354,40 @@ class MeetingForegroundService : Service() {
     val voiceprintAttribution =
       if (runDiar && runVoiceprint) buildVoiceprintAttribution(bundle) else null
     val meetingId = UUID.randomUUID().toString()
-    val pipeline = DefaultOfflineMeetingPipeline(
-      xasrOfflineDir = AsrEngineFactory.resolveXasrOfflineDir(bundle),
-      vadModelFile = AsrEngineFactory.resolveVadModelFile(bundle),
-      nemoDir = DiarEngineFactory.resolveNemoDir(bundle),
-      store = LocalTranscriptStore(this),
-      voiceprintAttribution = voiceprintAttribution,
-      onAsrResult = { id, deltas ->
-        val path = exporter.write(id, deltas)
-        Log.i(TAG, "ASR 文本已写入 $path")
-      },
-    )
-    val result = pipeline.transcribe(
-      meetingId = meetingId,
-      wav = wav,
-      onProgress = { fraction, label ->
-        _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
-      },
-      runAsr = runAsr,
-      runDiar = runDiar,
-      runVoiceprint = runVoiceprint,
-    )
-    _lastEvent.value = TranscriptEvent.Complete(
-      utterances = result.utterances,
-      speakerCount = result.utterances.mapNotNull { it.speakerId }.toSet().size,
-      transcriptPath = result.transcriptPath,
-      audioExportPath = audioExportPath,
-    )
-    Log.i(TAG, "offline complete utt=${result.utterances.size} audioExport=$audioExportPath")
+    val asrEngine = AsrEngineFactory.createOffline(bundle)
+    val diarEngine = DiarEngineFactory.createOffline(bundle)
+    try {
+      val pipeline = DefaultOfflineMeetingPipeline(
+        asrEngine = asrEngine,
+        diarEngine = diarEngine,
+        store = LocalTranscriptStore(this),
+        voiceprintAttribution = voiceprintAttribution,
+        onAsrResult = { id, deltas ->
+          val path = exporter.write(id, deltas)
+          Log.i(TAG, "ASR 文本已写入 $path")
+        },
+      )
+      val result = pipeline.transcribe(
+        meetingId = meetingId,
+        wav = wav,
+        onProgress = { fraction, label ->
+          _lastEvent.value = TranscriptEvent.ModelProgress(fraction, label)
+        },
+        runAsr = runAsr,
+        runDiar = runDiar,
+        runVoiceprint = runVoiceprint,
+      )
+      _lastEvent.value = TranscriptEvent.Complete(
+        utterances = result.utterances,
+        speakerCount = result.utterances.mapNotNull { it.speakerId }.toSet().size,
+        transcriptPath = result.transcriptPath,
+        audioExportPath = audioExportPath,
+      )
+      Log.i(TAG, "offline complete utt=${result.utterances.size} audioExport=$audioExportPath")
+    } finally {
+      runCatching { asrEngine.close() }
+      runCatching { diarEngine.close() }
+    }
   }
 
   /** 有已登记声纹时才构建标注器，否则返回 null（保持匿名说话人）。 */

@@ -4,9 +4,9 @@ import com.example.meetingrecording.domain.event.TranscriptEvent
 import com.example.meetingrecording.domain.event.Utterance
 import com.example.meetingrecording.domain.fusion.SpeakerAttribution
 import com.example.meetingrecording.domain.fusion.SpeakerRoster
-import com.example.meetingrecording.domain.port.AsrEngine
-import com.example.meetingrecording.domain.port.AudioSource
-import com.example.meetingrecording.domain.port.DiarizationEngine
+import com.example.meetingrecording.asr.StreamingAsrEngine
+import com.example.meetingrecording.audio.AudioSource
+import com.example.meetingrecording.diar.StreamingDiarizationEngine
 import com.example.meetingrecording.domain.port.TranscriptStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -28,8 +28,8 @@ import java.util.UUID
 class MeetingSession(
   private val scope: CoroutineScope,
   private val audioSource: AudioSource,
-  private val asr: AsrEngine,
-  private val diar: DiarizationEngine?,
+  private val asr: StreamingAsrEngine,
+  private val diar: StreamingDiarizationEngine?,
   private val store: TranscriptStore,
   private val roster: SpeakerRoster = SpeakerRoster(),
   private val attribution: SpeakerAttribution = SpeakerAttribution(roster),

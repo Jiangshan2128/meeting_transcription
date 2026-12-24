@@ -7,9 +7,9 @@ import androidx.lifecycle.viewModelScope
 import com.example.meetingrecording.data.model.LocalModelProvider
 import com.example.meetingrecording.data.model.ModelManifest
 import com.example.meetingrecording.data.model.HttpModelDownloader
-import com.example.meetingrecording.data.voiceprint.LocalVoiceprintStore
-import com.example.meetingrecording.data.voiceprint.VoiceprintEngineFactory
-import com.example.meetingrecording.data.voiceprint.VoiceprintRecorder
+import com.example.meetingrecording.voiceprint.LocalVoiceprintStore
+import com.example.meetingrecording.voiceprint.VoiceprintEngineFactory
+import com.example.meetingrecording.voiceprint.VoiceprintRecorder
 import com.example.meetingrecording.domain.event.TranscriptEvent
 import com.example.meetingrecording.domain.event.Utterance
 import com.example.meetingrecording.domain.port.ModelBundlePaths
