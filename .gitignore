@@ -17,3 +17,4 @@ local.properties
 /models
 /eval-runs
 .codegraph/
+feature-insight/src/main/assets/deepseek_config.properties
