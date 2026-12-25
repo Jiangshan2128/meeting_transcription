@@ -15,7 +15,7 @@ import kotlin.time.Duration.Companion.seconds
 
 class MeetingInsightAgent(
   private val model: Model,
-) {
+) : MeetingInsightAgentApi {
   private val agent = LlmAgent(
     name = "meeting_insight_agent",
     description = "Extract structured meeting insights from a transcript.",
@@ -23,7 +23,7 @@ class MeetingInsightAgent(
     instruction = Instruction(MeetingInsightPrompt.systemInstruction),
   )
 
-  suspend fun summarize(transcript: String): String {
+  override suspend fun summarize(transcript: String): String {
     val runner = InMemoryRunner(
       agent = agent,
       sessionService = InMemorySessionService(),
