@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -171,13 +172,17 @@ fun MeetingScreen(
       )
     },
   ) { padding ->
-    Column(
+    LazyColumn(
       modifier = Modifier
         .padding(padding)
-        .padding(16.dp)
         .fillMaxSize(),
+      contentPadding = PaddingValues(16.dp),
       verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+      item {
+        Column(
+          verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
       Text(
         text = when (state.modelState) {
           ModelReadyState.Checking, ModelReadyState.Preparing ->
@@ -381,11 +386,9 @@ fun MeetingScreen(
         style = MaterialTheme.typography.titleMedium,
       )
 
-      LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        itemsIndexed(state.utterances, key = { _, u -> "${u.index}-${u.startSec}" }) { _, u ->
+        }
+      }
+      itemsIndexed(state.utterances, key = { _, u -> "${u.index}-${u.startSec}" }) { _, u ->
           Column(
             modifier = Modifier
               .fillMaxWidth()
@@ -403,7 +406,6 @@ fun MeetingScreen(
             Text(text = u.text, style = MaterialTheme.typography.bodyLarge)
           }
         }
-      }
     }
   }
 
