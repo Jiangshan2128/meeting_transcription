@@ -28,6 +28,8 @@ class DefaultOfflineMeetingPipeline(
   private val voiceprintAttribution: VoiceprintAttribution? = null,
   /** ASR 全部句子出来后立刻调用，早于声音分离。失败只记日志，不打断后续贴标签。 */
   private val onAsrResult: (suspend (meetingId: String, deltas: List<AsrDelta>) -> Unit)? = null,
+  /** Diar + Fusion 完成后逐句调用（含文字与 speakerId），用于输出可查看的 Diar 文本。 */
+  private val onDiarResult: (suspend (meetingId: String, utterances: List<Utterance>) -> Unit)? = null,
 ) : OfflineMeetingPipeline {
 
   override suspend fun transcribe(
@@ -105,6 +107,12 @@ class DefaultOfflineMeetingPipeline(
       } else {
         emptyList<Utterance>() to ""
       }
+      // Diar 的逐句文字结果（文字 - speakerId），与最终转写分开落盘，便于核对说话人归属。
+      val saveDiar = onDiarResult
+      if (runDiar && saveDiar != null) {
+        runCatching { saveDiar.invoke(meetingId, utterances) }
+          .onFailure { Log.e(TAG, "保存 Diar 文本失败", it) }
+      }
       val path = if (plain.isNotBlank()) {
         runCatching { store.save(meetingId, plain) }.getOrNull()
       } else {
@@ -122,6 +130,8 @@ class DefaultOfflineMeetingPipeline(
         transcriptPath = path,
         audioPath = null,
         durationSec = durationSec,
+        asrDeltas = deltas,
+        diarTurns = turns,
       )
     }
   }

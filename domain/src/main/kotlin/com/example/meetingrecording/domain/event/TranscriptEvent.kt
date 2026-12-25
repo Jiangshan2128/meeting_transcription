@@ -24,6 +24,8 @@ sealed interface TranscriptEvent {
     val speakerCount: Int? = null,
     val transcriptPath: String? = null,
     val audioExportPath: String? = null,
+    /** 本轮评测目录名；识别结束后可上传到电脑打开 ASR / Diar 结果。 */
+    val evalRunId: String? = null,
   ) : TranscriptEvent
 
   data class Failed(val error: String) : TranscriptEvent

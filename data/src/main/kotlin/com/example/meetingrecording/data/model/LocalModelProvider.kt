@@ -2,6 +2,8 @@ package com.example.meetingrecording.data.model
 
 import android.content.Context
 import android.util.Log
+import com.example.meetingrecording.asr.AsrModelCatalog
+import com.example.meetingrecording.asr.OfflineAsrBackend
 import com.example.meetingrecording.domain.model.ModelArtifact
 import com.example.meetingrecording.domain.port.ModelBundlePaths
 import com.example.meetingrecording.domain.port.ModelReadyState
@@ -19,7 +21,7 @@ import java.security.MessageDigest
  * 对齐 Android LiteRT「Get a model」：写入 filesDir、按大小校验、不进 APK。
  */
 class LocalModelProvider(
-  context: Context,
+  private val context: Context,
   /** 为 true 时缺文件不抛错（假引擎冒烟）；正式下载场景请 false。 */
   private val allowMissingForDev: Boolean = false,
 ) : ModelRepository {
@@ -39,22 +41,30 @@ class LocalModelProvider(
     val map = linkedMapOf<String, File>()
 
     try {
-      // 1) Offline X-ASR 归档
-      for (archive in ModelManifest.archives) {
-        val membersReady = archive.members.all { memberReady(it) }
-        if (!membersReady) {
-          val archiveFile = File(modelsRoot, archive.archiveRelativePath)
-          publish(0.02f, "准备 Offline ASR 归档…")
-          HttpModelDownloader.download(
-            urls = archive.downloadUrls,
-            dest = archiveFile,
-            expectedBytes = archive.expectedArchiveBytes,
-          ) { f, msg -> publish(0.02f + 0.35f * f, msg) }
-          publish(0.38f, "解压 Offline ASR…")
-          TarBz2Extractor.extractMembers(archiveFile, modelsRoot, archive.members)
-        }
-        for (m in archive.members) {
-          map[m.id] = File(modelsRoot, m.relativePath)
+      // 1) Offline X-ASR 归档：配置中的非 X-ASR 模型已就绪时不再强制下载 X-ASR
+      val catalog = runCatching { AsrModelCatalog.load(context) }.getOrElse { emptyList() }
+      val alternativeAsrReady = catalog.any {
+        it.backend != OfflineAsrBackend.XASR && it.isAvailable(modelsRoot)
+      }
+      if (alternativeAsrReady) {
+        Log.i(TAG, "配置中的替代 ASR 模型已就绪，跳过 Offline X-ASR 归档校验/下载")
+      } else {
+        for (archive in ModelManifest.archives) {
+          val membersReady = archive.members.all { memberReady(it) }
+          if (!membersReady) {
+            val archiveFile = File(modelsRoot, archive.archiveRelativePath)
+            publish(0.02f, "准备 Offline ASR 归档…")
+            HttpModelDownloader.download(
+              urls = archive.downloadUrls,
+              dest = archiveFile,
+              expectedBytes = archive.expectedArchiveBytes,
+            ) { f, msg -> publish(0.02f + 0.35f * f, msg) }
+            publish(0.38f, "解压 Offline ASR…")
+            TarBz2Extractor.extractMembers(archiveFile, modelsRoot, archive.members)
+          }
+          for (m in archive.members) {
+            map[m.id] = File(modelsRoot, m.relativePath)
+          }
         }
       }
 
@@ -91,8 +101,10 @@ class LocalModelProvider(
         }
       }
 
+      val xasrMemberIds = ModelManifest.archives.flatMap { it.members }.map { it.id }.toSet()
       val missing = ModelManifest.artifacts
         .filter { it.required }
+        .filterNot { alternativeAsrReady && it.id in xasrMemberIds }
         .filterNot { memberReady(it) }
         .map { it.relativePath }
       if (missing.isNotEmpty() && !allowMissingForDev) {

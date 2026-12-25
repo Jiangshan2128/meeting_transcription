@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
+import com.example.meetingrecording.domain.event.Utterance
 import com.example.meetingrecording.domain.model.AsrDelta
 import java.io.File
 import java.io.InputStreamReader
@@ -43,6 +44,15 @@ class AsrResultFileWriter(
     val name = "asr-$meetingId.txt"
     publish(name, "text/plain") { out ->
       out.write(formatAsrTranscript(deltas).toByteArray(Charsets.UTF_8))
+    }
+    return exportedPath(name)
+  }
+
+  /** Diar 结果：每行“文字 - speakerId”。 */
+  fun writeDiar(meetingId: String, utterances: List<Utterance>): String {
+    val name = "diar-$meetingId.txt"
+    publish(name, "text/plain") { out ->
+      out.write(formatDiarTranscript(utterances).toByteArray(Charsets.UTF_8))
     }
     return exportedPath(name)
   }
@@ -107,6 +117,20 @@ class AsrResultFileWriter(
     }
     val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
     resolver.update(uri, done, null, null)
+  }
+}
+
+/** Diar + Fusion 后的逐句结果：每行“文字 - speakerId”；未归属说话人记 -1。空白句略过。 */
+internal fun formatDiarTranscript(utterances: List<Utterance>): String {
+  return buildString {
+    for (utterance in utterances) {
+      val text = utterance.text.trim()
+      if (text.isEmpty()) continue
+      append(text)
+      append(" - ")
+      append(utterance.speakerId ?: -1)
+      append('\n')
+    }
   }
 }
 

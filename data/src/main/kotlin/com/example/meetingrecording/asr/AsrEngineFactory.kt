@@ -26,25 +26,35 @@ object AsrEngineFactory {
   }
 
   /**
-   * 离线 ASR：offline 模型 + Silero VAD 齐全时用 [SherpaOfflineAsrEngine]，否则回退假引擎。
+   * 按配置文件中选中的模型创建离线 ASR。
+   * 模型列表（id/name/backend/modelDir/requiredFiles）由 [AsrModelCatalog] 提供，
+   * 两种模型共用同一套 Silero VAD 切段；显式选择的模型缺少文件时直接报错，避免静默切换模型。
    */
-  fun createOffline(bundle: ModelBundlePaths, preferFake: Boolean = false): OfflineAsrEngine {
+  fun createOffline(
+    bundle: ModelBundlePaths,
+    model: AsrModelOption,
+    preferFake: Boolean = false,
+  ): OfflineAsrEngine {
     if (preferFake) {
       Log.w(TAG, "强制使用 FakeOfflineAsrEngine")
       return FakeOfflineAsrEngine()
     }
-    val offlineDir = resolveXasrOfflineDir(bundle)
+    val modelDir = model.resolveDir(bundle.rootDir)
+    val missing = model.missingFiles(bundle.rootDir)
+    check(missing.isEmpty()) {
+      "ASR 模型未就绪：${model.name} 缺少 ${missing.joinToString()}（目录 ${modelDir.absolutePath}）"
+    }
     val vadModelFile = resolveVadModelFile(bundle)
-    return if (SherpaVadOfflineAsr.isAvailable(offlineDir, vadModelFile)) {
-      Log.i(TAG, "使用 SherpaOfflineAsrEngine: ${offlineDir.absolutePath}")
-      SherpaOfflineAsrEngine(offlineDir, vadModelFile)
-    } else {
-      Log.w(
-        TAG,
-        "离线 ASR 模型未就绪（offline=${offlineDir.absolutePath} vad=${vadModelFile.absolutePath}），" +
-          "回退 FakeOfflineAsrEngine",
-      )
-      FakeOfflineAsrEngine()
+    check(vadModelFile.isFile) { "缺少 VAD 模型：${vadModelFile.absolutePath}" }
+    return when (model.backend) {
+      OfflineAsrBackend.XASR -> {
+        Log.i(TAG, "使用 SherpaOfflineAsrEngine（${model.name}）: ${modelDir.absolutePath}")
+        SherpaOfflineAsrEngine(modelDir, vadModelFile)
+      }
+      OfflineAsrBackend.FIRE_RED_ASR2_AED -> {
+        Log.i(TAG, "使用 FireRedOfflineAsrEngine（${model.name}）: ${modelDir.absolutePath}")
+        FireRedOfflineAsrEngine(modelDir, vadModelFile)
+      }
     }
   }
 
@@ -52,13 +62,6 @@ object AsrEngineFactory {
     val encoder = bundle.files["xasr-encoder"]
     if (encoder != null) return encoder.parentFile ?: File(bundle.rootDir, "xasr")
     return File(bundle.rootDir, "xasr")
-  }
-
-  /** 离线非流式 X-ASR（VAD 切段后用）。 */
-  private fun resolveXasrOfflineDir(bundle: ModelBundlePaths): File {
-    val encoder = bundle.files["xasr-offline-encoder"]
-    if (encoder != null) return encoder.parentFile ?: File(bundle.rootDir, "xasr-offline")
-    return File(bundle.rootDir, "xasr-offline")
   }
 
   private fun resolveVadModelFile(bundle: ModelBundlePaths): File {

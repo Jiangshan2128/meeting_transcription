@@ -18,6 +18,8 @@ import androidx.core.app.ServiceCompat
 import com.example.meetingrecording.MainActivity
 import com.example.meetingrecording.R
 import com.example.meetingrecording.asr.AsrEngineFactory
+import com.example.meetingrecording.asr.AsrModelCatalog
+import com.example.meetingrecording.asr.FakeOfflineAsrEngine
 import com.example.meetingrecording.audio.WavPcmRecorder
 import com.example.meetingrecording.audio.WavPcmWindowSource
 import com.example.meetingrecording.diar.DiarEngineFactory
@@ -25,6 +27,8 @@ import com.example.meetingrecording.data.model.LocalModelProvider
 import com.example.meetingrecording.data.offline.AsrResultFileWriter
 import com.example.meetingrecording.data.offline.MeetingOutputConfig
 import com.example.meetingrecording.data.store.LocalTranscriptStore
+import com.example.meetingrecording.eval.EvalExport
+import com.example.meetingrecording.eval.EvalRun
 import com.example.meetingrecording.domain.event.TranscriptEvent
 import com.example.meetingrecording.domain.port.ModelBundlePaths
 import com.example.meetingrecording.offline.DefaultOfflineMeetingPipeline
@@ -184,7 +188,12 @@ class MeetingForegroundService : Service() {
     val runAsr = intent?.getBooleanExtra(EXTRA_RUN_ASR, true) ?: true
     val runDiar = intent?.getBooleanExtra(EXTRA_RUN_DIAR, true) ?: true
     val runVoiceprint = intent?.getBooleanExtra(EXTRA_RUN_VOICEPRINT, true) ?: true
-    Log.i(TAG, "stop requested → process offline asr=$runAsr diar=$runDiar voiceprint=$runVoiceprint")
+    val asrModelId = intent?.getStringExtra(EXTRA_ASR_MODEL_ID)
+    Log.i(
+      TAG,
+      "stop requested → process offline asr=$runAsr diar=$runDiar voiceprint=$runVoiceprint " +
+        "asrModel=${asrModelId.orEmpty()}",
+    )
     ensureChannel()
     runCatching {
       ServiceCompat.startForeground(
@@ -237,6 +246,7 @@ class MeetingForegroundService : Service() {
           runDiar = runDiar,
           runVoiceprint = runVoiceprint,
           audioExportPath = exportedWav,
+          asrModelId = asrModelId,
         )
       }.onFailure {
         Log.e(TAG, "offline process failed", it)
@@ -258,6 +268,7 @@ class MeetingForegroundService : Service() {
     val runAsr = intent?.getBooleanExtra(EXTRA_RUN_ASR, true) ?: true
     val runDiar = intent?.getBooleanExtra(EXTRA_RUN_DIAR, true) ?: true
     val runVoiceprint = intent?.getBooleanExtra(EXTRA_RUN_VOICEPRINT, true) ?: true
+    val asrModelId = intent?.getStringExtra(EXTRA_ASR_MODEL_ID)
     ensureChannel()
     startFileProcessingForeground("正在处理测试文件…")
     setPhase(MeetingPhase.Processing)
@@ -284,6 +295,7 @@ class MeetingForegroundService : Service() {
             runDiar = runDiar,
             runVoiceprint = runVoiceprint,
             audioExportPath = null,
+            asrModelId = asrModelId,
           )
         }.onFailure {
           Log.e(TAG, "process test file failed", it)
@@ -346,6 +358,7 @@ class MeetingForegroundService : Service() {
     runDiar: Boolean,
     runVoiceprint: Boolean,
     audioExportPath: String?,
+    asrModelId: String?,
   ) {
     _lastEvent.value = TranscriptEvent.ModelProgress(0.02f, "读取音频…")
     val outputDir = MeetingOutputConfig.load(this).asrOutputDir
@@ -354,7 +367,19 @@ class MeetingForegroundService : Service() {
     val voiceprintAttribution =
       if (runDiar && runVoiceprint) buildVoiceprintAttribution(bundle) else null
     val meetingId = UUID.randomUUID().toString()
-    val asrEngine = AsrEngineFactory.createOffline(bundle)
+    var asrModelName = ""
+    val asrEngine = if (runAsr) {
+      val modelsRoot = File(filesDir, "models")
+      val catalog = AsrModelCatalog.load(this)
+      val selected = catalog.firstOrNull { it.id == asrModelId }
+        ?: catalog.firstOrNull { it.isAvailable(modelsRoot) }
+        ?: error("ASR 模型配置为空: $asrModelId")
+      asrModelName = selected.name
+      Log.i(TAG, "ASR 模型选择 id=${selected.id} name=${selected.name} dir=${selected.modelDir}")
+      AsrEngineFactory.createOffline(bundle, selected)
+    } else {
+      FakeOfflineAsrEngine()
+    }
     val diarEngine = DiarEngineFactory.createOffline(bundle)
     try {
       val pipeline = DefaultOfflineMeetingPipeline(
@@ -365,6 +390,10 @@ class MeetingForegroundService : Service() {
         onAsrResult = { id, deltas ->
           val path = exporter.write(id, deltas)
           Log.i(TAG, "ASR 文本已写入 $path")
+        },
+        onDiarResult = { id, utterances ->
+          val path = exporter.writeDiar(id, utterances)
+          Log.i(TAG, "Diar 文本已写入 $path")
         },
       )
       val result = pipeline.transcribe(
@@ -377,11 +406,31 @@ class MeetingForegroundService : Service() {
         runDiar = runDiar,
         runVoiceprint = runVoiceprint,
       )
+      val evalRunId = runCatching {
+        val run = EvalRun(
+          runId = EvalExport.newRunId(filesDir),
+          meetingId = meetingId,
+          durationSec = result.durationSec,
+          runAsr = runAsr,
+          runDiar = runDiar,
+          asrModel = asrModelName,
+          asrDeltas = result.asrDeltas,
+          diarTurns = result.diarTurns,
+          utterances = result.utterances,
+        )
+        EvalExport.writeRun(filesDir, run, wav).name
+      }.onFailure {
+        Log.e(TAG, "保存评测结果失败", it)
+      }.getOrNull()
+      if (evalRunId != null) {
+        Log.i(TAG, "评测结果已写入 eval-runs/$evalRunId")
+      }
       _lastEvent.value = TranscriptEvent.Complete(
         utterances = result.utterances,
         speakerCount = result.utterances.mapNotNull { it.speakerId }.toSet().size,
         transcriptPath = result.transcriptPath,
         audioExportPath = audioExportPath,
+        evalRunId = evalRunId,
       )
       Log.i(TAG, "offline complete utt=${result.utterances.size} audioExport=$audioExportPath")
     } finally {
@@ -455,6 +504,7 @@ class MeetingForegroundService : Service() {
     const val EXTRA_RUN_ASR = "run_asr"
     const val EXTRA_RUN_DIAR = "run_diar"
     const val EXTRA_RUN_VOICEPRINT = "run_voiceprint"
+    const val EXTRA_ASR_MODEL_ID = "asr_model_id"
     private const val CHANNEL_ID = "meeting_recording"
     private const val NOTIFICATION_ID = 42
 
@@ -485,6 +535,7 @@ class MeetingForegroundService : Service() {
       runAsr: Boolean = true,
       runDiar: Boolean = true,
       runVoiceprint: Boolean = true,
+      asrModelId: String? = null,
     ) {
       ContextCompatStartForeground(
         context,
@@ -492,7 +543,8 @@ class MeetingForegroundService : Service() {
           .setAction(ACTION_STOP)
           .putExtra(EXTRA_RUN_ASR, runAsr)
           .putExtra(EXTRA_RUN_DIAR, runDiar)
-          .putExtra(EXTRA_RUN_VOICEPRINT, runVoiceprint),
+          .putExtra(EXTRA_RUN_VOICEPRINT, runVoiceprint)
+          .putExtra(EXTRA_ASR_MODEL_ID, asrModelId),
       )
     }
 
@@ -502,6 +554,7 @@ class MeetingForegroundService : Service() {
       runAsr: Boolean = true,
       runDiar: Boolean = true,
       runVoiceprint: Boolean = true,
+      asrModelId: String? = null,
     ) {
       ContextCompatStartForeground(
         context,
@@ -510,7 +563,8 @@ class MeetingForegroundService : Service() {
           .putExtra(EXTRA_AUDIO_URI, audioUri)
           .putExtra(EXTRA_RUN_ASR, runAsr)
           .putExtra(EXTRA_RUN_DIAR, runDiar)
-          .putExtra(EXTRA_RUN_VOICEPRINT, runVoiceprint),
+          .putExtra(EXTRA_RUN_VOICEPRINT, runVoiceprint)
+          .putExtra(EXTRA_ASR_MODEL_ID, asrModelId),
       )
     }
 

@@ -1,6 +1,8 @@
 package com.example.meetingrecording.offline
 
 import com.example.meetingrecording.domain.event.Utterance
+import com.example.meetingrecording.domain.model.AsrDelta
+import com.example.meetingrecording.domain.model.SpeakerTurn
 import java.io.File
 
 /** 离线会后转写结果（与流式 Session 解耦）。 */
@@ -11,6 +13,10 @@ data class OfflineMeetingResult(
   val transcriptPath: String?,
   val audioPath: String?,
   val durationSec: Double,
+  /** ASR 原始逐句结果，供评测页打开；未跑 ASR 时为空。 */
+  val asrDeltas: List<AsrDelta> = emptyList(),
+  /** Diar 原始说话人分段，供评测页打开；未跑 Diar 时为空。 */
+  val diarTurns: List<SpeakerTurn> = emptyList(),
 )
 
 /**

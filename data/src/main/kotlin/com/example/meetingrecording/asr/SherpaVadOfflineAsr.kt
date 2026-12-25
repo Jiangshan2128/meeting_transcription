@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.meetingrecording.audio.PcmWindowSource
 import com.example.meetingrecording.domain.model.AsrDelta
 import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineFireRedAsrModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
@@ -16,13 +17,15 @@ import java.io.File
 /**
  * 离线文件 ASR：Silero VAD 切段 + sherpa OfflineRecognizer 逐段转写。
  * 对齐 HJ01 [FileAsrSession] 流程；与同包的流式 [SherpaXAsrEngine] 完全分离。
+ * [model] 决定 OfflineRecognizer 的模型配置，目前支持 X-ASR 与 FireRedASR2-AED。
  *
  * 长音频直接丢 Offline Zipformer 易触发 ORT Reshape，必须先 VAD 切短段。
  * 每切出一句就立刻识别并 `vad.pop()` 释放该句采样，只保留 (startSec, endSec, text)，不先收集全部语音段。
  */
 class SherpaVadOfflineAsr(
-  private val offlineDir: File,
+  private val modelDir: File,
   private val vadModelFile: File,
+  private val model: SherpaOfflineAsrModel = SherpaOfflineAsrModel.XASR,
   private val sampleRate: Int = 16_000,
   private val numThreads: Int = 2,
   private val minSegmentSeconds: Float = 0.1f,
@@ -31,8 +34,9 @@ class SherpaVadOfflineAsr(
     pcm: PcmWindowSource,
     onProgress: ((Float, String) -> Unit)? = null,
   ): List<AsrDelta> {
-    check(isAvailable(offlineDir, vadModelFile)) {
-      "缺少 offline ASR 或 VAD 模型：offline=${offlineDir.absolutePath} vad=${vadModelFile.absolutePath}"
+    check(isAvailable(modelDir, vadModelFile, model)) {
+      "缺少 offline ASR 或 VAD 模型：model=${model.name} dir=${modelDir.absolutePath} " +
+        "vad=${vadModelFile.absolutePath}"
     }
     onProgress?.invoke(0.05f, "加载 Offline ASR + VAD…")
     val recognizer = createOfflineRecognizer()
@@ -110,18 +114,9 @@ class SherpaVadOfflineAsr(
   }
 
   private fun createOfflineRecognizer(): OfflineRecognizer {
-    val transducer = OfflineTransducerModelConfig().apply {
-      encoder = File(offlineDir, ENCODER).absolutePath
-      decoder = File(offlineDir, DECODER).absolutePath
-      joiner = File(offlineDir, JOINER).absolutePath
-    }
-    val modelConfig = OfflineModelConfig().apply {
-      this.transducer = transducer
-      tokens = File(offlineDir, TOKENS).absolutePath
-      numThreads = this@SherpaVadOfflineAsr.numThreads
-      debug = false
-      provider = "cpu"
-      modelType = "transducer"
+    val modelConfig = when (model) {
+      SherpaOfflineAsrModel.XASR -> createXasrModelConfig()
+      SherpaOfflineAsrModel.FIRE_RED_ASR2_AED -> createFireRedModelConfig()
     }
     val config = OfflineRecognizerConfig().apply {
       featConfig = FeatureConfig(sampleRate = sampleRate, featureDim = 80)
@@ -131,10 +126,39 @@ class SherpaVadOfflineAsr(
     return OfflineRecognizer(null, config)
   }
 
+  private fun createXasrModelConfig(): OfflineModelConfig {
+    val transducer = OfflineTransducerModelConfig().apply {
+      encoder = File(modelDir, ENCODER).absolutePath
+      decoder = File(modelDir, DECODER).absolutePath
+      joiner = File(modelDir, JOINER).absolutePath
+    }
+    return OfflineModelConfig().apply {
+      this.transducer = transducer
+      tokens = File(modelDir, TOKENS).absolutePath
+      numThreads = this@SherpaVadOfflineAsr.numThreads
+      debug = false
+      provider = "cpu"
+      modelType = "transducer"
+    }
+  }
+
+  private fun createFireRedModelConfig(): OfflineModelConfig {
+    return OfflineModelConfig().apply {
+      fireRedAsr = OfflineFireRedAsrModelConfig(
+        encoder = File(modelDir, FireRedOfflineAsrEngine.ENCODER).absolutePath,
+        decoder = File(modelDir, FireRedOfflineAsrEngine.DECODER).absolutePath,
+      )
+      tokens = File(modelDir, FireRedOfflineAsrEngine.TOKENS).absolutePath
+      numThreads = this@SherpaVadOfflineAsr.numThreads
+      debug = false
+      provider = "cpu"
+    }
+  }
+
   private fun createVad(): Vad {
     val silero = SileroVadModelConfig().apply {
       model = vadModelFile.absolutePath
-      threshold = 0.5f
+      threshold = 0.1f
       minSilenceDuration = 0.25f
       minSpeechDuration = 0.25f
       windowSize = 512
@@ -159,7 +183,7 @@ class SherpaVadOfflineAsr(
     return try {
       stream.acceptWaveform(samples, sampleRate)
       recognizer.decode(stream)
-      recognizer.getResult(stream).text.trim()
+      sanitizeAsrText(recognizer.getResult(stream).text)
     } finally {
       stream.release()
     }
@@ -182,9 +206,12 @@ class SherpaVadOfflineAsr(
     const val TOKENS = "tokens.txt"
     const val VAD_MODEL = "silero_vad.onnx"
 
-    fun isAvailable(offlineDir: File, vadModelFile: File): Boolean {
-      return listOf(ENCODER, DECODER, JOINER, TOKENS).all { File(offlineDir, it).isFile } &&
-        vadModelFile.isFile
+    fun isAvailable(
+      modelDir: File,
+      vadModelFile: File,
+      model: SherpaOfflineAsrModel = SherpaOfflineAsrModel.XASR,
+    ): Boolean {
+      return model.requiredFiles.all { File(modelDir, it).isFile } && vadModelFile.isFile
     }
 
     fun isUsableSegment(

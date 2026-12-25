@@ -19,8 +19,9 @@ class SherpaOfflineAsrEngine(
     onProgress: ((Float, String) -> Unit)?,
   ): List<AsrDelta> {
     return SherpaVadOfflineAsr(
-      offlineDir = offlineDir,
+      modelDir = offlineDir,
       vadModelFile = vadModelFile,
+      model = SherpaOfflineAsrModel.XASR,
       sampleRate = sampleRate,
       numThreads = numThreads,
     ).transcribe(pcm, onProgress)

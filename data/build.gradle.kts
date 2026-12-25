@@ -35,4 +35,6 @@ dependencies {
   implementation("com.google.ai.edge.litert:litert-gpu:2.4.1")
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  // 本地单测使用真实 org.json（Android 运行时自带，无需 APK 依赖）
+  testImplementation("org.json:json:20180813")
 }

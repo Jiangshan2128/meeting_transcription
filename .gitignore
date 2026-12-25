@@ -15,4 +15,5 @@
 .cxx
 local.properties
 /models
+/eval-runs
 .codegraph/

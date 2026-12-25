@@ -22,6 +22,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -45,6 +46,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.meetingrecording.R
 import com.example.meetingrecording.domain.event.Utterance
 import com.example.meetingrecording.domain.port.ModelReadyState
+import com.example.meetingrecording.eval.EvalOpenTarget
 import com.example.meetingrecording.service.MeetingPhase
 
 /** 录制声纹时让用户照着读的固定文本（文本相关登记）。 */
@@ -57,6 +59,8 @@ fun MeetingRoute(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val voiceprint by viewModel.voiceprintState.collectAsStateWithLifecycle()
+  val asrModels by viewModel.asrModelsState.collectAsStateWithLifecycle()
+  val eval by viewModel.evalState.collectAsStateWithLifecycle()
   val context = LocalContext.current
   var pendingStart by remember { mutableStateOf(false) }
   val permissionLauncher = rememberLauncherForActivityResult(
@@ -107,6 +111,7 @@ fun MeetingRoute(
     onRunAsrChange = viewModel::setRunAsr,
     onRunDiarChange = viewModel::setRunDiar,
     onRunVoiceprintChange = viewModel::setRunVoiceprint,
+    onAsrModelSelect = viewModel::selectAsrModel,
     onRetryModels = viewModel::retryPrepareModels,
     onRecordVoiceprint = { name ->
       val granted = ContextCompat.checkSelfPermission(
@@ -121,6 +126,9 @@ fun MeetingRoute(
       }
     },
     voiceprint = voiceprint,
+    asrModels = asrModels,
+    eval = eval,
+    onOpenEval = viewModel::openEvalOnPc,
     modifier = modifier,
   )
 }
@@ -136,9 +144,13 @@ fun MeetingScreen(
   onRunDiarChange: (Boolean) -> Unit,
   onRunVoiceprintChange: (Boolean) -> Unit,
   onPickFile: () -> Unit,
+  onAsrModelSelect: (String) -> Unit = {},
   onRetryModels: () -> Unit = {},
   onRecordVoiceprint: (String) -> Unit = {},
   voiceprint: VoiceprintUiState = VoiceprintUiState(),
+  asrModels: AsrModelsUiState = AsrModelsUiState(),
+  eval: EvalUiState = EvalUiState(),
+  onOpenEval: (EvalOpenTarget) -> Unit = {},
   modifier: Modifier = Modifier,
 ) {
   var renameTarget by remember { mutableStateOf<Utterance?>(null) }
@@ -191,7 +203,7 @@ fun MeetingScreen(
       }
       if (state.usingFake && state.modelState == ModelReadyState.Ready) {
         Text(
-          text = "模型文件不完整，转写可能走假引擎。请点重试或检查网络。",
+          text = "当前 ASR/VAD/Diar 模型文件不完整，无法正常转写。请检查模型目录或重试。",
           modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(8.dp))
@@ -200,6 +212,46 @@ fun MeetingScreen(
           style = MaterialTheme.typography.bodyMedium,
           color = Color(0xFF664D03),
         )
+      }
+      if (asrModels.models.isNotEmpty()) {
+        Text(text = "ASR 模型", style = MaterialTheme.typography.titleSmall)
+        asrModels.models.forEach { model ->
+          val selected = model.id == asrModels.selectedId
+          val canSelect = model.available && state.phase == MeetingPhase.Idle
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .clip(RoundedCornerShape(8.dp))
+              .clickable(enabled = canSelect) { onAsrModelSelect(model.id) }
+              .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+          ) {
+            RadioButton(
+              selected = selected,
+              onClick = { onAsrModelSelect(model.id) },
+              enabled = canSelect,
+            )
+            Column(modifier = Modifier.padding(start = 4.dp)) {
+              Text(
+                text = if (model.available) model.name else "${model.name}（未安装）",
+                style = MaterialTheme.typography.bodyLarge,
+              )
+              Text(
+                text = if (model.available) {
+                  model.description
+                } else {
+                  "缺少：" + model.missingFiles.joinToString()
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (model.available) {
+                  MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                  MaterialTheme.colorScheme.error
+                },
+              )
+            }
+          }
+        }
       }
       Text(text = state.status, style = MaterialTheme.typography.bodyLarge)
       PipelineToggle(
@@ -231,6 +283,31 @@ fun MeetingScreen(
       }
       state.audioExportPath?.let {
         Text(text = "录音：$it", style = MaterialTheme.typography.bodySmall)
+      }
+      if (state.phase == MeetingPhase.Idle && eval.hasHistory) {
+        Text(
+          text = "评测结果（指标待定，本机 ${eval.runCount} 轮）",
+          style = MaterialTheme.typography.titleSmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          Button(
+            onClick = { onOpenEval(EvalOpenTarget.Index) },
+            enabled = !eval.uploading,
+          ) { Text(if (eval.uploading) "上传中…" else "上传全部到电脑") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          Button(
+            onClick = { onOpenEval(EvalOpenTarget.Asr) },
+            enabled = !eval.uploading && eval.hasHistory,
+          ) { Text("对比 ASR 结果") }
+          Button(
+            onClick = { onOpenEval(EvalOpenTarget.Diar) },
+            enabled = !eval.uploading && eval.hasHistory,
+          ) { Text("对比 Diar 结果") }
+        }
+        if (eval.status.isNotBlank()) {
+          Text(text = eval.status, style = MaterialTheme.typography.bodySmall)
+        }
       }
 
       Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {

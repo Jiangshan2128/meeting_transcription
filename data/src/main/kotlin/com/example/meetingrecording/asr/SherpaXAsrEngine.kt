@@ -80,7 +80,7 @@ class SherpaXAsrEngine(
           r.decode(s)
         }
         val result = r.getResult(s)
-        val text = result.text.trim()
+        val text = sanitizeAsrText(result.text)
         val endpoint = r.isEndpoint(s)
         if (text.isNotEmpty() && text != lastPartial) {
           lastPartial = text
@@ -91,7 +91,7 @@ class SherpaXAsrEngine(
           s.acceptWaveform(FloatArray((0.5 * chunk.sampleRate).toInt()), chunk.sampleRate)
           while (r.isReady(s)) r.decode(s)
           val finalResult = r.getResult(s)
-          val finalText = finalResult.text.trim()
+          val finalText = sanitizeAsrText(finalResult.text)
           if (finalText.isNotEmpty()) {
             emitDelta(finalText, finalResult.timestamps, isFinal = true, segmentEndSec = fedSec)
           }
@@ -114,7 +114,7 @@ class SherpaXAsrEngine(
       s.acceptWaveform(FloatArray(8000), 16_000)
       while (r.isReady(s)) r.decode(s)
       val finalResult = r.getResult(s)
-      val finalText = finalResult.text.trim()
+      val finalText = sanitizeAsrText(finalResult.text)
       if (finalText.isNotEmpty()) {
         emitDelta(finalText, finalResult.timestamps, isFinal = true, segmentEndSec = fedSec)
       }

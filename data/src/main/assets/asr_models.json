@@ -1,0 +1,29 @@
+{
+  "models": [
+    {
+      "id": "xasr",
+      "name": "X-ASR Offline",
+      "backend": "xasr",
+      "modelDir": "xasr-offline",
+      "requiredFiles": [
+        "encoder-epoch-99-avg-1.int8.onnx",
+        "decoder-epoch-99-avg-1.onnx",
+        "joiner-epoch-99-avg-1.int8.onnx",
+        "tokens.txt"
+      ],
+      "description": "sherpa-onnx Zipformer X-ASR 离线模型，约 175 MB"
+    },
+    {
+      "id": "fire-red",
+      "name": "FireRedASR2-AED",
+      "backend": "fire_red_asr2_aed",
+      "modelDir": "fire-red-asr2",
+      "requiredFiles": [
+        "encoder.int8.onnx",
+        "decoder.int8.onnx",
+        "tokens.txt"
+      ],
+      "description": "FireRedASR2-AED int8，约 1.18 GB，需手工下载并推送"
+    }
+  ]
+}
