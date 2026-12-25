@@ -37,3 +37,4 @@ rootProject.name = "Meeting Recording"
 include(":app")
 include(":domain")
 include(":data")
+include(":feature-insight")
