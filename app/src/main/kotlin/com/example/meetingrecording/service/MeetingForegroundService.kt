@@ -20,7 +20,7 @@ import com.example.meetingrecording.R
 import com.example.meetingrecording.asr.AsrEngineFactory
 import com.example.meetingrecording.asr.AsrModelCatalog
 import com.example.meetingrecording.asr.FakeOfflineAsrEngine
-import com.example.meetingrecording.audio.SpeechGainAnalyzer
+import com.example.meetingrecording.audio.MeetingAudioPreprocessor
 import com.example.meetingrecording.audio.WavPcmRecorder
 import com.example.meetingrecording.audio.WavPcmWindowSource
 import com.example.meetingrecording.diar.DiarEngineFactory
@@ -118,14 +118,11 @@ class MeetingForegroundService : Service() {
           .ensureReady()
         val diar = DiarEngineFactory.createOffline(bundle)
         val turns = try {
-          WavPcmWindowSource(wav).use { raw ->
-            val source = SpeechGainAnalyzer.wrap(raw)
-            Log.i(
-              TAG,
-              "diag diar gain speechRms=${"%.4f".format(source.result.speechRms)} " +
-                "peak=${"%.4f".format(source.result.peak)} gain=${"%.2f".format(source.result.gain)}",
-            )
-            diar.diarize(source)
+          val prepared = prepareWorkingWav(wav)
+          try {
+            WavPcmWindowSource(prepared).use { source -> diar.diarize(source) }
+          } finally {
+            if (prepared != wav) prepared.delete()
           }
         } finally {
           runCatching { diar.close() }
@@ -233,10 +230,12 @@ class MeetingForegroundService : Service() {
         } else {
           audioFile ?: error("无录音文件")
         }
-        audioFile = wav
+        _lastEvent.value = TranscriptEvent.Status("正在预处理音频…")
+        val workingWav = prepareWorkingWav(wav)
+        audioFile = workingWav
         val outputDir = MeetingOutputConfig.load(this@MeetingForegroundService).asrOutputDir
         val exporter = AsrResultFileWriter(this@MeetingForegroundService, outputDir)
-        val exportedWav = runCatching { exporter.copyFile(wav, wav.name) }
+        val exportedWav = runCatching { exporter.copyFile(workingWav, workingWav.name) }
           .onFailure { Log.e(TAG, "保存录音到下载目录失败", it) }
           .getOrNull()
         if (exportedWav != null) {
@@ -248,12 +247,12 @@ class MeetingForegroundService : Service() {
             speakerCount = 0,
             audioExportPath = exportedWav,
           )
-          Log.i(TAG, "ASR 与 Diar 均关闭，仅保存录音")
+          Log.i(TAG, "ASR 与 Diar 均关闭，仅保存预处理录音")
           return@runCatching
         }
-        Log.i(TAG, "wav ready path=${wav.absolutePath} bytes=${wav.length()}")
+        Log.i(TAG, "wav ready path=${workingWav.absolutePath} bytes=${workingWav.length()}")
         processWav(
-          wav = wav,
+          wav = workingWav,
           runAsr = runAsr,
           runDiar = runDiar,
           runVoiceprint = runVoiceprint,
@@ -289,6 +288,7 @@ class MeetingForegroundService : Service() {
 
     stopJob = scope.launch {
       var imported: File? = null
+      var prepared: File? = null
       try {
         runCatching {
           check(!audioUri.isNullOrBlank()) { "未选择音频文件" }
@@ -301,8 +301,11 @@ class MeetingForegroundService : Service() {
             "test file imported name=$displayName bytes=${file.length()} " +
               "asr=$runAsr diar=$runDiar voiceprint=$runVoiceprint",
           )
+          _lastEvent.value = TranscriptEvent.Status("正在预处理音频…")
+          val workingWav = prepareWorkingWav(file)
+          prepared = workingWav
           processWav(
-            wav = file,
+            wav = workingWav,
             runAsr = runAsr,
             runDiar = runDiar,
             runVoiceprint = runVoiceprint,
@@ -315,6 +318,7 @@ class MeetingForegroundService : Service() {
         }
       } finally {
         imported?.delete()
+        prepared?.delete()
       }
       setPhase(MeetingPhase.Idle)
       stopSelfSafely()
@@ -361,6 +365,19 @@ class MeetingForegroundService : Service() {
     }.onFailure {
       Log.e(TAG, "start foreground for file processing failed", it)
     }
+  }
+
+  /** 去掉长静音并写入增益，后续识别和导出都把这份文件当作原音频。 */
+  private fun prepareWorkingWav(input: File): File {
+    val output = File(input.parentFile, input.nameWithoutExtension + ".prep.wav")
+    val result = MeetingAudioPreprocessor.prepare(input, output)
+    Log.i(
+      TAG,
+      "音频预处理完成 inputSamples=${result.inputSamples} outputSamples=${result.outputSamples} " +
+        "keptRanges=${result.keptRanges} gain=${"%.2f".format(result.gain.gain)} " +
+        "speechRms=${"%.4f".format(result.gain.speechRms)} path=${output.absolutePath}",
+    )
+    return output
   }
 
   /** 录音与本地测试文件共用的离线流水线。 */

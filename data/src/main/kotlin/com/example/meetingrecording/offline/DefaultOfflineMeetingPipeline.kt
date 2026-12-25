@@ -2,7 +2,6 @@ package com.example.meetingrecording.offline
 
 import android.util.Log
 import com.example.meetingrecording.asr.OfflineAsrEngine
-import com.example.meetingrecording.audio.SpeechGainAnalyzer
 import com.example.meetingrecording.audio.WavPcmWindowSource
 import com.example.meetingrecording.diar.OfflineDiarizationEngine
 import com.example.meetingrecording.domain.event.Utterance
@@ -49,17 +48,9 @@ class DefaultOfflineMeetingPipeline(
           "wav=${wav.absolutePath} asr=$runAsr diar=$runDiar voiceprint=$runVoiceprint",
       )
       onProgress?.invoke(0.02f, "开始处理…")
-      onProgress?.invoke(0.03f, "分析音量…")
-      val gained = SpeechGainAnalyzer.wrap(pcm, sampleRate)
-      Log.i(
-        TAG,
-        "识别增益 speechRms=${"%.4f".format(gained.result.speechRms)} " +
-          "peak=${"%.4f".format(gained.result.peak)} gain=${"%.2f".format(gained.result.gain)} " +
-          "dc=${"%.5f".format(gained.result.dcOffset)} speechFrames=${gained.result.speechFrames}",
-      )
 
       val deltas = if (runAsr) {
-        asrEngine.transcribe(gained, sampleRate) { f, msg ->
+        asrEngine.transcribe(pcm, sampleRate) { f, msg ->
           onProgress?.invoke(f.coerceIn(0f, 0.45f), msg)
         }
       } else {
@@ -73,7 +64,7 @@ class DefaultOfflineMeetingPipeline(
       }
 
       val turns = if (runDiar) {
-        diarEngine.diarize(gained, sampleRate) { f, msg ->
+        diarEngine.diarize(pcm, sampleRate) { f, msg ->
           onProgress?.invoke(f.coerceIn(0.45f, 0.90f), msg)
         }
       } else {
@@ -86,7 +77,7 @@ class DefaultOfflineMeetingPipeline(
       if (runDiar && runVoiceprint) {
         voiceprintAttribution?.let { vp ->
           onProgress?.invoke(0.915f, "识别说话人声纹…")
-          runCatching { vp.labelTurns(gained, sampleRate, turns) }
+          runCatching { vp.labelTurns(pcm, sampleRate, turns) }
             .onSuccess { labels -> for ((id, name) in labels) roster.rename(id, name) }
             .onFailure { Log.w(TAG, "声纹标注失败，保持匿名: ${it.message}") }
         }

@@ -14,7 +14,7 @@
 ## 当前状态
 
 - **离线会议**：开始=录音；结束= **Silero VAD + Offline ASR + Nemotron offline Diar + Fusion**。
-- **识别前增益**：转写时按语音段 RMS 提升音量（上限 10 倍），ASR / Diar / 声纹共用这一路音频；原始录音文件保持不变。
+- **识别前预处理**：录音或导入结束后，先去掉较长静音，再按语音段 RMS 写入增益（上限 10 倍）。后续 ASR / Diar / 声纹、导出和评测都把这份预处理音频当作原音频，只关心说话内容，不把时间映射回原始录音。句间短暂停顿会保留。
 - **模型获取**：启动时按 Android LiteRT「Get a model」约定，从 HTTPS 下载到 `filesDir/models`，按文件大小校验；**不打进 APK**。
   - Offline ASR：sherpa-onnx GitHub release（tar.bz2，应用内解压）
   - VAD：`silero_vad.onnx`（同 asr-models release）

@@ -31,9 +31,45 @@ object SpeechGainAnalyzer {
       return SpeechGainResult(gain = 1f, dcOffset = 0f, speechRms = 0f, peak = 0f, speechFrames = 0)
     }
 
-    val dcOffset = measureDcOffset(source, sampleCount)
+    val scan = scanFrames(source, sampleRate)
+    val frameRms = scan.frameRms
+    val dcOffset = scan.dcOffset
+    val peak = scan.peak
+    if (frameRms.isEmpty()) {
+      return SpeechGainResult(gain = 1f, dcOffset = dcOffset, speechRms = 0f, peak = peak, speechFrames = 0)
+    }
+
+    val speechThreshold = scan.speechThreshold
+    var speechSumSq = 0.0
+    var speechFrames = 0
+    for (rms in frameRms) {
+      if (rms >= speechThreshold) {
+        speechSumSq += rms * rms.toDouble()
+        speechFrames++
+      }
+    }
+    val speechRms = if (speechFrames > 0) sqrt(speechSumSq / speechFrames).toFloat() else 0f
+    val gain = computeGain(speechRms, speechFrames)
+    return SpeechGainResult(
+      gain = gain,
+      dcOffset = dcOffset,
+      speechRms = speechRms,
+      peak = peak,
+      speechFrames = speechFrames,
+    )
+  }
+
+  /** 分析后包装读取源；识别路径用这一路音频，原始文件保持不变。 */
+  fun wrap(source: PcmWindowSource, sampleRate: Int = 16_000): GainPcmWindowSource {
+    return GainPcmWindowSource(source, analyze(source, sampleRate))
+  }
+
+  /** 扫描 20 ms 帧，供增益估计和去静音共用。 */
+  internal fun scanFrames(source: PcmWindowSource, sampleRate: Int = 16_000): SpeechFrameScan {
+    val sampleCount = source.sampleCount
+    val dcOffset = if (sampleCount > 0L) measureDcOffset(source, sampleCount) else 0f
     val frameSize = max(1, sampleRate * FRAME_MS / 1000)
-    val frameRms = ArrayList<Float>(((sampleCount + frameSize - 1) / frameSize).toInt())
+    val frameRms = ArrayList<Float>(((sampleCount + frameSize - 1) / frameSize).toInt().coerceAtLeast(0))
     var peak = 0f
     val buf = FloatArray(CHUNK_SAMPLES)
     var offset = 0L
@@ -62,38 +98,21 @@ object SpeechGainAnalyzer {
     }
     finishFrame()
 
-    if (frameRms.isEmpty()) {
-      return SpeechGainResult(gain = 1f, dcOffset = dcOffset, speechRms = 0f, peak = peak, speechFrames = 0)
+    val threshold = if (frameRms.isEmpty()) {
+      Float.POSITIVE_INFINITY
+    } else {
+      val sorted = frameRms.toFloatArray()
+      sorted.sort()
+      val p20 = percentile(sorted, 0.20f)
+      if (p20 < MIN_SPEECH_RMS) max(p20 * 3f, MIN_SPEECH_RMS) else MIN_SPEECH_RMS
     }
-
-    val sorted = frameRms.toFloatArray()
-    sorted.sort()
-    val p20 = percentile(sorted, 0.20f)
-    // 长会议里静音帧往往占大多数，不能用高分位判断“整段无语音”。
-    val speechThreshold = if (p20 < MIN_SPEECH_RMS) max(p20 * 3f, MIN_SPEECH_RMS) else MIN_SPEECH_RMS
-
-    var speechSumSq = 0.0
-    var speechFrames = 0
-    for (rms in frameRms) {
-      if (rms >= speechThreshold) {
-        speechSumSq += rms * rms.toDouble()
-        speechFrames++
-      }
-    }
-    val speechRms = if (speechFrames > 0) sqrt(speechSumSq / speechFrames).toFloat() else 0f
-    val gain = computeGain(speechRms, speechFrames)
-    return SpeechGainResult(
-      gain = gain,
+    return SpeechFrameScan(
       dcOffset = dcOffset,
-      speechRms = speechRms,
       peak = peak,
-      speechFrames = speechFrames,
+      frameSize = frameSize,
+      frameRms = frameRms,
+      speechThreshold = threshold,
     )
-  }
-
-  /** 分析后包装读取源；识别路径用这一路音频，原始文件保持不变。 */
-  fun wrap(source: PcmWindowSource, sampleRate: Int = 16_000): GainPcmWindowSource {
-    return GainPcmWindowSource(source, analyze(source, sampleRate))
   }
 
   internal fun computeGain(speechRms: Float, speechFrames: Int): Float {
@@ -124,3 +143,12 @@ object SpeechGainAnalyzer {
 
   private const val CHUNK_SAMPLES = 4096
 }
+
+/** 20 ms 帧扫描结果。 */
+internal data class SpeechFrameScan(
+  val dcOffset: Float,
+  val peak: Float,
+  val frameSize: Int,
+  val frameRms: List<Float>,
+  val speechThreshold: Float,
+)
