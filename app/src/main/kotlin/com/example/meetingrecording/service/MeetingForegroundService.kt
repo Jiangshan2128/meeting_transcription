@@ -29,6 +29,8 @@ import com.example.meetingrecording.data.offline.MeetingOutputConfig
 import com.example.meetingrecording.data.store.LocalTranscriptStore
 import com.example.meetingrecording.eval.EvalExport
 import com.example.meetingrecording.eval.EvalRun
+import com.example.meetingrecording.feature.insight.MeetingInsightAutoSummarizer
+import com.example.meetingrecording.feature.insight.MeetingInsightTrigger
 import com.example.meetingrecording.domain.event.TranscriptEvent
 import com.example.meetingrecording.domain.port.ModelBundlePaths
 import com.example.meetingrecording.offline.DefaultOfflineMeetingPipeline
@@ -424,6 +426,22 @@ class MeetingForegroundService : Service() {
       }.getOrNull()
       if (evalRunId != null) {
         Log.i(TAG, "评测结果已写入 eval-runs/$evalRunId")
+      }
+      if (MeetingInsightTrigger.shouldSummarize(runAsr, result.plainText)) {
+        _lastEvent.value = TranscriptEvent.ModelProgress(0.99f, "生成结构化摘要…")
+        try {
+          val insightState = MeetingInsightAutoSummarizer.summarizeIfEnabled(
+            context = this,
+            meetingId = meetingId,
+            transcript = result.plainText,
+            outputDir = outputDir,
+          )
+          Log.i(TAG, "meeting insight state=$insightState")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+          throw ce
+        } catch (t: Throwable) {
+          Log.e(TAG, "自动总结失败", t)
+        }
       }
       _lastEvent.value = TranscriptEvent.Complete(
         utterances = result.utterances,

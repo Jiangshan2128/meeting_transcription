@@ -7,8 +7,8 @@ plugins {
 
 android {
   namespace = "com.example.meetingrecording"
-  // 依赖要求 ≥36；AGP 8.9 官方标注到 35，实际可用 36 编译
-  compileSdk = 36
+  // ADK 2.2.0 要求 compileSdk 37
+  compileSdk = 37
   defaultConfig {
     applicationId = "com.example.meetingrecording"
     minSdk = 26
@@ -37,6 +37,7 @@ android {
   packaging {
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
+      excludes += "/META-INF/{INDEX.LIST,DEPENDENCIES}"
     }
   }
 }
@@ -48,6 +49,7 @@ kotlin {
 dependencies {
   implementation(project(":data"))
   implementation(project(":domain"))
+  implementation(project(":feature-insight"))
 
   val composeBom = platform(libs.androidx.compose.bom)
   implementation(composeBom)

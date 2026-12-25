@@ -1,6 +1,6 @@
 [versions]
-# Android Studio 当前最高支持 AGP 8.9.2；配套 Gradle 8.14.8
-androidGradlePlugin = "8.9.2"
+# ADK 2.2.0 要求 compileSdk 37；AGP 8.13.2 支持 android-37.0
+androidGradlePlugin = "8.13.2"
 androidxCore = "1.18.0"
 androidxLifecycle = "2.10.0"
 androidxActivity = "1.13.0"

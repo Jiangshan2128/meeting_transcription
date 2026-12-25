@@ -47,6 +47,7 @@ import com.example.meetingrecording.R
 import com.example.meetingrecording.domain.event.Utterance
 import com.example.meetingrecording.domain.port.ModelReadyState
 import com.example.meetingrecording.eval.EvalOpenTarget
+import com.example.meetingrecording.feature.insight.MeetingInsightPanel
 import com.example.meetingrecording.service.MeetingPhase
 
 /** 录制声纹时让用户照着读的固定文本（文本相关登记）。 */
@@ -368,6 +369,8 @@ fun MeetingScreen(
           style = MaterialTheme.typography.bodySmall,
         )
       }
+
+      MeetingInsightPanel()
 
       Text(
         text = when (state.phase) {
