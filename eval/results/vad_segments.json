@@ -1,0 +1,87 @@
+{
+  "wav": "eval\\wav\\test_project_16k_mono.wav",
+  "elapsedSec": 1.02,
+  "text": "那还得考虑供电给他对， 还有加工业。你肯定是一直线走来， 你不可能再随这。我是想把我一个眼镜的号是小口。这个又是。往那个点上这个就可以那你就得重新出本你那个后面那个 HDMA 板就得重新做。升速也快， 就是也就升两两整本。嗯。",
+  "segments": [
+    {
+      "startSec": 8.832,
+      "endSec": 10.24,
+      "text": ""
+    },
+    {
+      "startSec": 15.104,
+      "endSec": 17.792,
+      "text": "那还得考虑供电给他"
+    },
+    {
+      "startSec": 19.936,
+      "endSec": 22.496,
+      "text": "对， 还有加工业。"
+    },
+    {
+      "startSec": 25.216,
+      "endSec": 30.08,
+      "text": "你肯定是一直线走来， 你不可能再随这。"
+    },
+    {
+      "startSec": 33.888,
+      "endSec": 35.424,
+      "text": ""
+    },
+    {
+      "startSec": 37.536,
+      "endSec": 38.464,
+      "text": ""
+    },
+    {
+      "startSec": 41.856,
+      "endSec": 44.032,
+      "text": "我是想把我一个眼镜的号"
+    },
+    {
+      "startSec": 44.992,
+      "endSec": 45.984,
+      "text": ""
+    },
+    {
+      "startSec": 48.8,
+      "endSec": 50.08,
+      "text": ""
+    },
+    {
+      "startSec": 50.72,
+      "endSec": 51.552,
+      "text": ""
+    },
+    {
+      "startSec": 54.784,
+      "endSec": 56.448,
+      "text": "是小口。"
+    },
+    {
+      "startSec": 57.824,
+      "endSec": 59.424,
+      "text": "这个又是。"
+    },
+    {
+      "startSec": 60.192,
+      "endSec": 61.376,
+      "text": "往那个点上这个就可以"
+    },
+    {
+      "startSec": 65.216,
+      "endSec": 67.808,
+      "text": "那你就得重新出本"
+    },
+    {
+      "startSec": 71.872,
+      "endSec": 74.656,
+      "text": "你那个后面那个 HDMA 板就得重新做。"
+    },
+    {
+      "startSec": 75.776,
+      "endSec": 79.264,
+      "text": "升速也快， 就是也就升两两整本。嗯。"
+    }
+  ]
+}

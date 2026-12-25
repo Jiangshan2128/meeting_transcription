@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "summary": "本次为AR眼镜硬件板卡与连接方案技术讨论会，围绕AI盒连接线供电传输、HDMI板改造路径、身体监控硬件选型、供电参数、AR眼镜镜头问题开展技术研讨；确定AI盒采用单根集成线完成供电与信号传输，HDMI板有剪线焊接、重新制作两层板两种改造路径，身体监控复用K60‑25平台并精简板卡尺寸，要求输出两套供电备选方案，会议未形成最终落地决策。",
+  "action_items": [
+    {
+      "id": "0",
+      "task": "输出两套供电相关备选方案",
+      "owner": "",
+      "deadline": "本周五",
+      "importance": "high"
+    },
+    {
+      "id": "1",
+      "task": "跟进确认AR眼镜镜头相关问题",
+      "owner": "",
+      "deadline": "本周五",
+      "importance": "medium"
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "q1",
+      "text": "小口接口适配的相关售卖产品暂未找到",
+      "importance": "medium"
+    },
+    {
+      "id": "q2",
+      "text": "AR眼镜镜头具体问题待进一步确认",
+      "importance": "medium"
+    }
+  ],
+  "risks": [
+    {
+      "id": "r1",
+      "text": "若选择重新制作HDMI板，会增加硬件改造工作量；剪线焊接改造存在硬件实操风险",
+      "importance": "high"
+    }
+  ]
+}
