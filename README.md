@@ -7,6 +7,7 @@
 - `:app` — Compose UI、`microphone` ForegroundService
 - `:domain` — 能力接口（`asr` / `diar` / `audio` / `voiceprint` / `offline`）、领域模型、`MeetingSession`、`SpeakerAttribution`
 - `:data` — 能力实现与工厂：同一能力包内放流式/离线实现及假引擎回退；录音、`ModelRepository`
+- `:feature-insight` — ADK for Android 会议总结 Feature；独立模块，不依赖 `:app` / `:data` / `:domain`
 - 能力包按功能划分：`asr`、`diar`、`voiceprint`、`audio` 的接口与实现在同名 Kotlin 包内（接口位于 `:domain`，实现在 `:data`）；离线流水线通过构造函数注入 `OfflineAsrEngine` / `OfflineDiarizationEngine`，不感知模型目录和具体实现。
 - ASR 模型列表配置：[asr_models.json](data/src/main/assets/asr_models.json)。界面模型列表、模型选择与离线 ASR 工厂共用这一份配置。
 
@@ -39,6 +40,44 @@ powershell -ExecutionPolicy Bypass -File scripts/fetch_nemotron_models.ps1
 powershell -ExecutionPolicy Bypass -File scripts/push_firered_asr2_models.ps1
 ```
 
+## 会议智能总结（ADK + DeepSeek）
+
+会议页的“会议总结”面板打开后，ASR 转写完成会调用 ADK Agent 生成结构化摘要，并保存到：
+
+```text
+/sdcard/Download/meeting/summary-<meetingId>.json
+```
+
+输出结构与 [eval/ref/meeting_long.json](eval/ref/meeting_long.json) 的字段保持一致：`summary`、`action_items`、`open_questions`、`risks`、`schema_version`。
+
+### API Key 配置
+
+Key 直接写在 feature 模块的配置文件中，界面不提供输入：
+
+```text
+feature-insight/src/main/assets/deepseek_config.properties
+```
+
+按示例文件填写：
+
+```properties
+apiKey=sk-xxxxxxxx
+```
+
+示例模板：[deepseek_config.properties.example](feature-insight/src/main/assets/deepseek_config.properties.example)。
+
+- 真实配置文件已加入 `.gitignore`，不要提交到 Git。
+- Key 会被打进 APK 并可被反编译提取；当前方案用于本地 PoC，正式产品应改为后端代理或 Firebase AI Logic。
+- 配置为空或文件缺失时，“总结”开关不可用。
+
+### 实现与依赖
+
+- 使用 ADK Kotlin 2.2.0 的 Android artifact，通过 OpenAI 兼容的 `ChatCompletions` 指向 DeepSeek（`deepseek-chat`、`https://api.deepseek.com`）。
+- Agent 使用 3 个 few-shot 示例，只输出 JSON。
+- 每次总结使用独立的 `InMemorySessionService` / `InMemoryRunner`，总结结束即丢弃会话。
+- 总结失败不影响原 ASR/Diar 流程；失败状态只在 feature 面板显示。
+- ADK 2.2.0 要求使用 compileSdk 37；项目相应使用 AGP 8.13.2 + Gradle 8.13。ADK 依赖会明显增加 APK 体积。
+
 ## 电脑上查看评测结果
 
 识别结束后，结果会写到应用目录 `eval-runs/<时间>/`。评测指标待定，当前可打开 ASR 文本和 Diar 说话人分段。
@@ -60,7 +99,8 @@ powershell -ExecutionPolicy Bypass -File scripts/receive-eval.ps1
 ## 构建
 
 ```bash
+./gradlew :feature-insight:testDebugUnitTest
 ./gradlew :app:assembleDebug
 ```
 
-minSdk 26；LiteRT 使用 standalone（`litert` + `litert-gpu`），勿混用 `play-services-litert`。
+minSdk 26；compileSdk 37（ADK 2.2.0 要求）；LiteRT 使用 standalone（`litert` + `litert-gpu`），勿混用 `play-services-litert`。
