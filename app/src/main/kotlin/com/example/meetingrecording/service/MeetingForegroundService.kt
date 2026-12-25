@@ -20,6 +20,7 @@ import com.example.meetingrecording.R
 import com.example.meetingrecording.asr.AsrEngineFactory
 import com.example.meetingrecording.asr.AsrModelCatalog
 import com.example.meetingrecording.asr.FakeOfflineAsrEngine
+import com.example.meetingrecording.audio.SpeechGainAnalyzer
 import com.example.meetingrecording.audio.WavPcmRecorder
 import com.example.meetingrecording.audio.WavPcmWindowSource
 import com.example.meetingrecording.diar.DiarEngineFactory
@@ -27,6 +28,7 @@ import com.example.meetingrecording.data.model.LocalModelProvider
 import com.example.meetingrecording.data.offline.AsrResultFileWriter
 import com.example.meetingrecording.data.offline.MeetingOutputConfig
 import com.example.meetingrecording.data.store.LocalTranscriptStore
+import com.example.meetingrecording.eval.DownloadMeetingEvalSync
 import com.example.meetingrecording.eval.EvalExport
 import com.example.meetingrecording.eval.EvalRun
 import com.example.meetingrecording.feature.insight.MeetingInsightAutoSummarizer
@@ -116,7 +118,15 @@ class MeetingForegroundService : Service() {
           .ensureReady()
         val diar = DiarEngineFactory.createOffline(bundle)
         val turns = try {
-          WavPcmWindowSource(wav).use { source -> diar.diarize(source) }
+          WavPcmWindowSource(wav).use { raw ->
+            val source = SpeechGainAnalyzer.wrap(raw)
+            Log.i(
+              TAG,
+              "diag diar gain speechRms=${"%.4f".format(source.result.speechRms)} " +
+                "peak=${"%.4f".format(source.result.peak)} gain=${"%.2f".format(source.result.gain)}",
+            )
+            diar.diarize(source)
+          }
         } finally {
           runCatching { diar.close() }
         }
@@ -441,6 +451,11 @@ class MeetingForegroundService : Service() {
           throw ce
         } catch (t: Throwable) {
           Log.e(TAG, "自动总结失败", t)
+        }
+        runCatching {
+          DownloadMeetingEvalSync.sync(this, filesDir, outputDir)
+        }.onFailure {
+          Log.e(TAG, "写入评测结构化结果失败", it)
         }
       }
       _lastEvent.value = TranscriptEvent.Complete(

@@ -311,6 +311,12 @@ fun MeetingScreen(
             enabled = !eval.uploading && eval.hasHistory,
           ) { Text("对比 Diar 结果") }
         }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+          Button(
+            onClick = { onOpenEval(EvalOpenTarget.Insight) },
+            enabled = !eval.uploading && eval.hasHistory,
+          ) { Text("对比结构化结果") }
+        }
         if (eval.status.isNotBlank()) {
           Text(text = eval.status, style = MaterialTheme.typography.bodySmall)
         }

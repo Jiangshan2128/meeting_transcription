@@ -5,6 +5,8 @@ import com.example.meetingrecording.data.offline.formatDiarTranscript
 import com.example.meetingrecording.domain.event.Utterance
 import com.example.meetingrecording.domain.model.AsrDelta
 import com.example.meetingrecording.domain.model.SpeakerTurn
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -12,7 +14,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** 一轮离线识别的评测材料。指标待定，当前只保存 ASR / Diar 原始结果。 */
+/** 一轮离线识别的评测材料。指标待定，当前保存 ASR / Diar 原始结果，以及最终结构化摘要。 */
 data class EvalRun(
   val runId: String,
   val meetingId: String,
@@ -58,7 +60,20 @@ object EvalExport {
       wav.copyTo(File(runDir, "audio.wav"), overwrite = true)
     }
     File(runDir, "report.html").writeText(buildReportHtml(run, hasAudio), Charsets.UTF_8)
+    File(runDir, "summary.html").writeText(buildSummaryHtml(run.runId, jsonText = null), Charsets.UTF_8)
     return runDir
+  }
+
+  /** 把最终结构化摘要写入本轮评测目录，供上传到电脑对比。 */
+  fun attachSummary(runDir: File, jsonText: String) {
+    if (!runDir.isDirectory) {
+      error("评测目录不存在: ${runDir.absolutePath}")
+    }
+    val body = jsonText.trim()
+    if (body.isEmpty()) return
+    File(runDir, "summary.json").writeText(body + "\n", Charsets.UTF_8)
+    File(runDir, "summary.html").writeText(buildSummaryHtml(runDir.name, body), Charsets.UTF_8)
+    patchReportSummary(runDir, body)
   }
 
   fun listRuns(rootDir: File): List<File> {
@@ -121,6 +136,7 @@ object EvalExport {
       EvalOpenTarget.Index -> "/eval/done"
       EvalOpenTarget.Asr -> "/eval/open/asr"
       EvalOpenTarget.Diar -> "/eval/open/diar"
+      EvalOpenTarget.Insight -> "/eval/open/insight"
     }
     val url = URL("http://127.0.0.1:$UPLOAD_PORT$path")
     val conn = (url.openConnection() as HttpURLConnection).apply {
@@ -196,11 +212,11 @@ object EvalExport {
     return page(
       title = "评测 — ${run.runId}",
       body = """
-        |  <div class="meta"><a href="../index.html">全部结果</a> &nbsp;·&nbsp; <a href="../asr-compare.html">对比全部 ASR</a> &nbsp;·&nbsp; <a href="../diar-compare.html">对比全部 Diar</a></div>
+        |  <div class="meta"><a href="../index.html">全部结果</a> &nbsp;·&nbsp; <a href="../asr-compare.html">对比全部 ASR</a> &nbsp;·&nbsp; <a href="../diar-compare.html">对比全部 Diar</a> &nbsp;·&nbsp; <a href="../insight-compare.html">对比全部结构化结果</a></div>
         |  <h1>评测 — ${html(run.runId)}</h1>
         |  <div class="meta">会议 ${html(run.meetingId)} &nbsp;·&nbsp; 时长 ${"%.2f".format(Locale.US, run.durationSec)} s</div>
         |  <div class="meta">ASR 模型 ${html(run.asrModel.ifBlank { "—" })}</div>
-        |  <div class="prompt">评测指标待定。当前可打开本轮 ASR 结果和 Diar 结果。</div>
+        |  <div class="prompt">评测指标待定。当前可打开本轮 ASR、Diar 和结构化结果。</div>
         |  $audio
         |  <table>
         |    <thead>
@@ -217,8 +233,17 @@ object EvalExport {
         |        <td>${html(diarState)}</td>
         |        <td><a href="diar.html">打开 Diar 结果</a></td>
         |      </tr>
+        |      <tr>
+        |        <td>结构化结果</td>
+        |        <td>尚未生成</td>
+        |        <td><a href="summary.html">打开结构化结果</a></td>
+        |      </tr>
         |    </tbody>
         |  </table>
+        |  $INSIGHT_START
+        |  <h2>结构化结果</h2>
+        |  <div class="prompt">尚未生成结构化结果。</div>
+        |  $INSIGHT_END
       """.trimMargin(),
     )
   }
@@ -242,7 +267,7 @@ object EvalExport {
     return page(
       title = "ASR — ${run.runId}",
       body = """
-        |  <div class="meta"><a href="../index.html">全部结果</a> &nbsp;·&nbsp; <a href="../asr-compare.html">对比全部 ASR</a> &nbsp;·&nbsp; <a href="report.html">返回评测页</a> &nbsp;·&nbsp; <a href="asr.txt">asr.txt</a></div>
+        |  <div class="meta"><a href="../index.html">全部结果</a> &nbsp;·&nbsp; <a href="../asr-compare.html">对比全部 ASR</a> &nbsp;·&nbsp; <a href="../insight-compare.html">对比全部结构化结果</a> &nbsp;·&nbsp; <a href="report.html">返回评测页</a> &nbsp;·&nbsp; <a href="asr.txt">asr.txt</a></div>
         |  <h1>ASR 结果 — ${html(run.runId)}</h1>
         |  <div class="meta">评测指标待定。下面是本轮 ASR 逐句文本。</div>
         |  <table>
@@ -290,7 +315,7 @@ object EvalExport {
     return page(
       title = "Diar — ${run.runId}",
       body = """
-        |  <div class="meta"><a href="../index.html">全部结果</a> &nbsp;·&nbsp; <a href="../diar-compare.html">对比全部 Diar</a> &nbsp;·&nbsp; <a href="report.html">返回评测页</a> &nbsp;·&nbsp; <a href="diar.txt">diar.txt</a> &nbsp;·&nbsp; <a href="fusion.txt">fusion.txt</a></div>
+        |  <div class="meta"><a href="../index.html">全部结果</a> &nbsp;·&nbsp; <a href="../diar-compare.html">对比全部 Diar</a> &nbsp;·&nbsp; <a href="../insight-compare.html">对比全部结构化结果</a> &nbsp;·&nbsp; <a href="report.html">返回评测页</a> &nbsp;·&nbsp; <a href="diar.txt">diar.txt</a> &nbsp;·&nbsp; <a href="fusion.txt">fusion.txt</a></div>
         |  <h1>Diar 结果 — ${html(run.runId)}</h1>
         |  <div class="meta">评测指标待定。下面是本轮说话人分段，以及融合后的逐句归属。</div>
         |  <h2>说话人分段</h2>
@@ -335,6 +360,7 @@ object EvalExport {
       |    th { background: var(--th); white-space: nowrap; }
       |    td.num { text-align: right; font-variant-numeric: tabular-nums; color: var(--num); }
       |    audio { width: 280px; }
+      |    pre { white-space: pre-wrap; margin: 0; }
       |    a { color: #6cf; }
       |  </style>
       |</head>
@@ -343,6 +369,149 @@ object EvalExport {
       |</body>
       |</html>
       |
+    """.trimMargin()
+  }
+
+  private fun buildSummaryHtml(runId: String, jsonText: String?): String {
+    return page(
+      title = "结构化结果 — $runId",
+      body = """
+        |  <div class="meta"><a href="../index.html">全部结果</a> &nbsp;·&nbsp; <a href="../insight-compare.html">对比全部结构化结果</a> &nbsp;·&nbsp; <a href="report.html">返回评测页</a> &nbsp;·&nbsp; <a href="summary.json">summary.json</a></div>
+        |  <h1>结构化结果 — ${html(runId)}</h1>
+        |  <div class="meta">下面是本轮最终结构化输出。</div>
+        |${buildInsightBody(jsonText)}
+      """.trimMargin(),
+    )
+  }
+
+  private fun patchReportSummary(runDir: File, jsonText: String) {
+    val report = File(runDir, "report.html")
+    if (!report.isFile) return
+    var html = report.readText(Charsets.UTF_8)
+    html = html.replace("<td>尚未生成</td>", "<td>已生成</td>")
+    if (!html.contains("打开结构化结果")) {
+      val row = """
+        |      <tr>
+        |        <td>结构化结果</td>
+        |        <td>已生成</td>
+        |        <td><a href="summary.html">打开结构化结果</a></td>
+        |      </tr>
+        |    </tbody>
+      """.trimMargin()
+      val tbodyEnd = html.indexOf("</tbody>")
+      if (tbodyEnd >= 0) {
+        html = html.substring(0, tbodyEnd) + row + html.substring(tbodyEnd + "</tbody>".length)
+      }
+    }
+    val block = """
+      |$INSIGHT_START
+      |  <h2>结构化结果</h2>
+      |${buildInsightBody(jsonText)}
+      |$INSIGHT_END
+    """.trimMargin()
+    html = if (html.contains(INSIGHT_START) && html.contains(INSIGHT_END)) {
+      html.replace(Regex("${Regex.escape(INSIGHT_START)}[\\s\\S]*?${Regex.escape(INSIGHT_END)}"), block)
+    } else if (html.contains("</body>")) {
+      html.replace("</body>", "$block\n</body>")
+    } else {
+      html + "\n" + block
+    }
+    if (!html.contains("insight-compare.html")) {
+      html = html.replace(
+        "</h1>",
+        """</h1>
+        |  <div class="meta"><a href="summary.html">打开结构化结果</a> &nbsp;·&nbsp; <a href="../insight-compare.html">对比全部结构化结果</a></div>""".trimMargin(),
+      )
+    }
+    report.writeText(html, Charsets.UTF_8)
+  }
+
+  private fun buildInsightBody(jsonText: String?): String {
+    if (jsonText.isNullOrBlank()) {
+      return """  <div class="prompt">尚未生成结构化结果。</div>"""
+    }
+    val json = runCatching { JSONObject(jsonText) }.getOrElse {
+      return """
+        |  <div class="prompt">结构化结果不是合法 JSON，下面是原文。</div>
+        |  <pre>${html(jsonText)}</pre>
+      """.trimMargin()
+    }
+    val summary = json.optString("summary").ifBlank { "—" }
+    val version = json.optString("schema_version").ifBlank { "—" }
+    return """
+      |  <div class="meta">schema_version ${html(version)}</div>
+      |  <h2>摘要</h2>
+      |  <div class="prompt">${html(summary)}</div>
+      |  <h2>待办</h2>
+      |  ${actionItemsTable(json.optJSONArray("action_items"))}
+      |  <h2>未决问题</h2>
+      |  ${textItemsTable(json.optJSONArray("open_questions"), "没有未决问题")}
+      |  <h2>风险</h2>
+      |  ${textItemsTable(json.optJSONArray("risks"), "没有风险项")}
+    """.trimMargin()
+  }
+
+  private fun actionItemsTable(items: JSONArray?): String {
+    if (items == null || items.length() == 0) {
+      return """<div class="prompt">没有待办事项</div>"""
+    }
+    val rows = buildString {
+      for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        append(
+          """
+          |      <tr>
+          |        <td>${html(item.optString("id").ifBlank { "—" })}</td>
+          |        <td>${html(item.optString("task").ifBlank { "—" })}</td>
+          |        <td>${html(item.optString("owner").ifBlank { "—" })}</td>
+          |        <td>${html(item.optString("deadline").ifBlank { "—" })}</td>
+          |        <td>${html(item.optString("importance").ifBlank { "—" })}</td>
+          |      </tr>
+          """.trimMargin(),
+        )
+        append('\n')
+      }
+    }
+    return """
+      |  <table>
+      |    <thead>
+      |      <tr><th>编号</th><th>事项</th><th>负责人</th><th>截止日期</th><th>重要性</th></tr>
+      |    </thead>
+      |    <tbody>
+      |$rows
+      |    </tbody>
+      |  </table>
+    """.trimMargin()
+  }
+
+  private fun textItemsTable(items: JSONArray?, emptyText: String): String {
+    if (items == null || items.length() == 0) {
+      return """<div class="prompt">${html(emptyText)}</div>"""
+    }
+    val rows = buildString {
+      for (i in 0 until items.length()) {
+        val item = items.optJSONObject(i) ?: continue
+        append(
+          """
+          |      <tr>
+          |        <td>${html(item.optString("id").ifBlank { "—" })}</td>
+          |        <td>${html(item.optString("text").ifBlank { "—" })}</td>
+          |        <td>${html(item.optString("importance").ifBlank { "—" })}</td>
+          |      </tr>
+          """.trimMargin(),
+        )
+        append('\n')
+      }
+    }
+    return """
+      |  <table>
+      |    <thead>
+      |      <tr><th>编号</th><th>内容</th><th>重要性</th></tr>
+      |    </thead>
+      |    <tbody>
+      |$rows
+      |    </tbody>
+      |  </table>
     """.trimMargin()
   }
 
@@ -364,13 +533,16 @@ object EvalExport {
   }
 
   private val RUN_ID = Regex("\\d{8}-\\d{6}(-\\d+)?")
+  private const val INSIGHT_START = "<!-- insight-start -->"
+  private const val INSIGHT_END = "<!-- insight-end -->"
 }
 
-/** 上传完成后电脑要打开的页面。打开 ASR / Diar 时展示设备上全部轮次，便于对比。 */
+/** 上传完成后电脑要打开的页面。打开 ASR / Diar / 结构化结果时展示设备上全部轮次，便于对比。 */
 sealed interface EvalOpenTarget {
   data object Index : EvalOpenTarget
   data object Asr : EvalOpenTarget
   data object Diar : EvalOpenTarget
+  data object Insight : EvalOpenTarget
 }
 
 /** Diar 原始分段：每行 speakerId startSec endSec。 */

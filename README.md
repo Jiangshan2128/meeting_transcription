@@ -14,6 +14,7 @@
 ## 当前状态
 
 - **离线会议**：开始=录音；结束= **Silero VAD + Offline ASR + Nemotron offline Diar + Fusion**。
+- **识别前增益**：转写时按语音段 RMS 提升音量（上限 10 倍），ASR / Diar / 声纹共用这一路音频；原始录音文件保持不变。
 - **模型获取**：启动时按 Android LiteRT「Get a model」约定，从 HTTPS 下载到 `filesDir/models`，按文件大小校验；**不打进 APK**。
   - Offline ASR：sherpa-onnx GitHub release（tar.bz2，应用内解压）
   - VAD：`silero_vad.onnx`（同 asr-models release）
@@ -80,7 +81,7 @@ apiKey=sk-xxxxxxxx
 
 ## 电脑上查看评测结果
 
-识别结束后，结果会写到应用目录 `eval-runs/<时间>/`。评测指标待定，当前可打开 ASR 文本和 Diar 说话人分段。
+识别结束后，结果会写到应用目录 `eval-runs/<时间>/`。评测指标待定，当前可打开 ASR 文本、Diar 说话人分段，以及最终结构化输出（`summary.json`：`summary`、`action_items`、`open_questions`、`risks`、`schema_version`）。
 
 电脑先启动接收脚本（USB 连接手机）。可在项目根目录双击 `receive-eval.bat`，或执行：
 
@@ -93,6 +94,7 @@ powershell -ExecutionPolicy Bypass -File scripts/receive-eval.ps1
 - **上传全部到电脑**：把设备上每一轮结果都投射到电脑，打开对比列表
 - **对比 ASR 结果**：打开全部轮次的 ASR 对比页
 - **对比 Diar 结果**：打开全部轮次的 Diar 对比页
+- **对比结构化结果**：打开全部轮次的最终结构化输出对比页
 
 脚本通过 `adb reverse tcp:18766` 接收上传，保存到仓库下的 `eval-runs/`。
 

@@ -409,6 +409,7 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
           EvalOpenTarget.Index -> "已上传全部 $uploaded 轮，请在电脑上对比每一次结果"
           EvalOpenTarget.Asr -> "已上传全部 $uploaded 轮，电脑正在打开 ASR 对比页"
           EvalOpenTarget.Diar -> "已上传全部 $uploaded 轮，电脑正在打开 Diar 对比页"
+          EvalOpenTarget.Insight -> "已上传全部 $uploaded 轮，电脑正在打开结构化结果对比页"
         }
         refreshEvalHistory()
       } catch (t: Throwable) {
@@ -427,7 +428,7 @@ class MeetingViewModel(app: Application) : AndroidViewModel(app) {
     _evalRunId.value = preferredRunId ?: EvalExport.latestRunId(root)
   }
 
-  /** 把 Download/meeting 里的历史 asr/diar 文本导入评测目录。 */
+  /** 把 Download/meeting 里的历史 asr/diar 文本和结构化摘要导入评测目录。 */
   private fun syncDownloadEvalResults() {
     val app = getApplication<Application>()
     runCatching {

@@ -13,7 +13,8 @@ import java.util.Locale
 
 /**
  * 把 /sdcard/Download/meeting 里已保存的 asr-*.txt / diar-*.txt
- * 导入应用内 eval-runs，这样上传时能带上历史每一轮结果。
+ * 导入应用内 eval-runs，并把 summary-*.json 附到对应轮次，
+ * 这样上传时能带上历史每一轮结果和最终结构化输出。
  */
 object DownloadMeetingEvalSync {
   fun sync(context: Context, rootDir: File, outputDir: String): Int {
@@ -46,7 +47,28 @@ object DownloadMeetingEvalSync {
       EvalExport.writeRun(rootDir, run, wav = null)
       imported++
     }
+    attachSummariesFromDownload(rootDir, files)
     return imported
+  }
+
+  /** 按 meetingId 把 Download 里的结构化摘要写入已有评测目录。 */
+  fun attachSummaries(rootDir: File, files: List<Pair<String, String>>) {
+    val summaries = files.mapNotNull { (name, text) ->
+      val meetingId = summaryIdOf(name) ?: return@mapNotNull null
+      meetingId to text
+    }.toMap()
+    if (summaries.isEmpty()) return
+    for (runDir in EvalExport.listRuns(rootDir)) {
+      val json = File(runDir, "results.json")
+      if (!json.isFile) continue
+      val meetingId = MEETING_ID.find(json.readText())?.groupValues?.get(1) ?: continue
+      val summary = summaries[meetingId] ?: summaries[safeMeetingId(meetingId)] ?: continue
+      EvalExport.attachSummary(runDir, summary)
+    }
+  }
+
+  private fun attachSummariesFromDownload(rootDir: File, files: List<DownloadResultFile>) {
+    attachSummaries(rootDir, files.map { it.name to it.text })
   }
 
   private fun existingMeetingIds(rootDir: File): Set<String> {
@@ -70,8 +92,10 @@ object DownloadMeetingEvalSync {
 
   private fun listResultFiles(context: Context, outputDir: String): List<DownloadResultFile> {
     val fromStore = listFromMediaStore(context, outputDir)
-    if (fromStore.isNotEmpty()) return fromStore
-    return listFromDirectory(outputDir)
+    val fromDir = listFromDirectory(outputDir)
+    if (fromStore.isEmpty()) return fromDir
+    val names = fromStore.map { it.name }.toHashSet()
+    return fromStore + fromDir.filter { it.name !in names }
   }
 
   private fun listFromMediaStore(context: Context, outputDir: String): List<DownloadResultFile> {
@@ -96,7 +120,7 @@ object DownloadMeetingEvalSync {
       val timeIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
       while (cursor.moveToNext()) {
         val name = cursor.getString(nameIdx) ?: continue
-        if (meetingIdOf(name) == null) continue
+        if (downloadMeetingIdOf(name) == null) continue
         val uri = MediaStore.Downloads.EXTERNAL_CONTENT_URI.buildUpon()
           .appendPath(cursor.getLong(idIdx).toString())
           .build()
@@ -114,7 +138,7 @@ object DownloadMeetingEvalSync {
     val dir = File(outputDir)
     val files = dir.listFiles() ?: return emptyList()
     return files.mapNotNull { file ->
-      if (!file.isFile || meetingIdOf(file.name) == null) return@mapNotNull null
+      if (!file.isFile || downloadMeetingIdOf(file.name) == null) return@mapNotNull null
       DownloadResultFile(file.name, file.readText(Charsets.UTF_8), file.lastModified())
     }
   }
@@ -131,6 +155,19 @@ object DownloadMeetingEvalSync {
 internal fun meetingIdOf(fileName: String): String? {
   val match = RESULT_FILE.matchEntire(fileName) ?: return null
   return match.groupValues[2]
+}
+
+internal fun summaryIdOf(fileName: String): String? {
+  val match = SUMMARY_FILE.matchEntire(fileName) ?: return null
+  return match.groupValues[1]
+}
+
+internal fun downloadMeetingIdOf(fileName: String): String? {
+  return meetingIdOf(fileName) ?: summaryIdOf(fileName)
+}
+
+internal fun safeMeetingId(meetingId: String): String {
+  return meetingId.trim().replace(UNSAFE_FILENAME_CHAR, "_")
 }
 
 internal fun parseAsrTranscript(text: String): List<AsrDelta> {
@@ -165,4 +202,6 @@ internal fun parseFusionTranscript(text: String): List<Utterance> {
 }
 
 private val RESULT_FILE = Regex("^(asr|diar)-(.+)\\.txt$")
+private val SUMMARY_FILE = Regex("^summary-(.+)\\.json$")
 private val ASR_LINE = Regex("""^\[(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)\]\s*(.*)$""")
+private val UNSAFE_FILENAME_CHAR = Regex("""[/\\:*?"<>|]""")
